@@ -4,8 +4,20 @@ import { CmsSectionsRenderer, isValidCmsHex } from '../components/CmsSectionsRen
 import { SafeImage } from '../components/SharedUI';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
-import { toggleUserSavedItem } from '../services/dataService';
+import { isPostLiveNow, toggleUserSavedItem } from '../services/dataService';
 import type { BlogPostItem, CmsPageSnapshot } from '../types';
+
+function slugifyTaxonomy(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9\u0980-\u09ff\s-]+/g, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+}
 
 interface BlogListPageProps {
   posts: BlogPostItem[];
@@ -13,6 +25,8 @@ interface BlogListPageProps {
   onBookmarkChange: (postId: string, saved: boolean) => void;
   onNavigate: (path: string) => void;
   cmsPage?: CmsPageSnapshot;
+  initialCategorySlug?: string | null;
+  initialTagSlug?: string | null;
 }
 
 export const BlogListPage: React.FC<BlogListPageProps> = ({
@@ -21,6 +35,8 @@ export const BlogListPage: React.FC<BlogListPageProps> = ({
   onBookmarkChange,
   onNavigate,
   cmsPage,
+  initialCategorySlug = null,
+  initialTagSlug = null,
 }) => {
   const { user } = useAuth();
   const { lang, t } = useLanguage();
@@ -37,10 +53,13 @@ export const BlogListPage: React.FC<BlogListPageProps> = ({
   const publishedPosts = useMemo(
     () =>
       [...posts]
-        .filter((p) => p.status === 'published')
+        .filter((p) => isPostLiveNow(p))
         .sort((a, b) => (b.publishedAt || '').localeCompare(a.publishedAt || '')),
     [posts],
   );
+
+  const activeCategorySlug = initialCategorySlug ? slugifyTaxonomy(initialCategorySlug) : null;
+  const activeTagSlug = initialTagSlug ? slugifyTaxonomy(initialTagSlug) : null;
 
   const categories = useMemo(() => {
     const map = new Map<string, string>();
@@ -56,7 +75,12 @@ export const BlogListPage: React.FC<BlogListPageProps> = ({
   const filteredPosts = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return publishedPosts.filter((p) => {
-      const catMatch = selectedCategory === 'All' || p.category === selectedCategory;
+      const catSlug = slugifyTaxonomy(p.category || '');
+      const routeCatMatch = !activeCategorySlug || catSlug === activeCategorySlug;
+      const routeTagMatch =
+        !activeTagSlug || (p.tags || []).some((tag) => slugifyTaxonomy(tag) === activeTagSlug);
+      const catMatch =
+        activeCategorySlug || selectedCategory === 'All' || p.category === selectedCategory;
       const localizedTitle = getTitle(p).toLowerCase();
       const localizedExcerpt = getExcerpt(p).toLowerCase();
       const textMatch =
@@ -67,9 +91,9 @@ export const BlogListPage: React.FC<BlogListPageProps> = ({
         p.excerpt.toLowerCase().includes(q) ||
         p.tags.some((tag) => tag.toLowerCase().includes(q)) ||
         p.keywords.some((k) => k.toLowerCase().includes(q));
-      return catMatch && textMatch;
+      return routeCatMatch && routeTagMatch && catMatch && textMatch;
     });
-  }, [publishedPosts, selectedCategory, searchQuery, lang]);
+  }, [publishedPosts, activeCategorySlug, activeTagSlug, selectedCategory, searchQuery, lang]);
 
   const handleToggleBookmark = async (e: React.MouseEvent, post: BlogPostItem) => {
     e.stopPropagation();
@@ -120,30 +144,57 @@ export const BlogListPage: React.FC<BlogListPageProps> = ({
           </span>
         </div>
         <h1 className="font-display text-3xl sm:text-5xl font-bold theme-text-primary tracking-tight text-balance">
-          {heading}
+          {activeCategorySlug
+            ? `${t('ক্যাটাগরি:', 'Category:')} ${initialCategorySlug?.replace(/-/g, ' ')}`
+            : activeTagSlug
+              ? `#${initialTagSlug?.replace(/-/g, ' ')}`
+              : heading}
         </h1>
         <p className="text-base theme-text-secondary leading-relaxed">
           {subheading}
         </p>
+        {(activeCategorySlug || activeTagSlug) && (
+          <button
+            type="button"
+            onClick={() => onNavigate('/blog')}
+            className="text-xs font-semibold brand-text-accent hover:underline"
+          >
+            {t('← সব আর্টিকেল দেখুন', '← View all articles')}
+          </button>
+        )}
       </header>
 
       {/* Filter & Search Bar */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-y theme-border py-4">
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1 md:pb-0">
-          {categories.map((cat) => (
-            <button
-              key={cat.key}
-              type="button"
-              onClick={() => setSelectedCategory(cat.key)}
-              className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                selectedCategory === cat.key
-                  ? 'brand-btn-primary'
-                  : 'theme-text-secondary hover:opacity-80'
-              }`}
-            >
-              {cat.label}
-            </button>
-          ))}
+          {categories.map((cat) => {
+            const catSlug = slugifyTaxonomy(cat.key);
+            const isActive = activeCategorySlug
+              ? catSlug === activeCategorySlug
+              : selectedCategory === cat.key && !activeTagSlug;
+            return (
+              <button
+                key={cat.key}
+                type="button"
+                onClick={() => {
+                  if (cat.key === 'All') {
+                    setSelectedCategory('All');
+                    if (activeCategorySlug || activeTagSlug) onNavigate('/blog');
+                  } else {
+                    setSelectedCategory(cat.key);
+                    onNavigate(`/category/${catSlug}`);
+                  }
+                }}
+                className={`px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  isActive
+                    ? 'brand-btn-primary'
+                    : 'theme-text-secondary hover:opacity-80'
+                }`}
+              >
+                {cat.label}
+              </button>
+            );
+          })}
         </div>
 
         <div className="relative w-full md:w-72 shrink-0">
@@ -169,6 +220,7 @@ export const BlogListPage: React.FC<BlogListPageProps> = ({
             onClick={() => {
               setSelectedCategory('All');
               setSearchQuery('');
+              if (activeCategorySlug || activeTagSlug) onNavigate('/blog');
             }}
             className="px-4 py-2 rounded-xl brand-btn-primary text-xs font-semibold"
           >
@@ -218,9 +270,16 @@ export const BlogListPage: React.FC<BlogListPageProps> = ({
                 <div className="p-6 flex-1 flex flex-col justify-between space-y-4">
                   <div>
                     <div className="flex flex-wrap items-center gap-2 text-xs theme-text-muted mb-2">
-                      <span className="font-semibold brand-text-accent">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onNavigate(`/category/${slugifyTaxonomy(post.category)}`);
+                        }}
+                        className="font-semibold brand-text-accent hover:underline"
+                      >
                         {categoryLabel}
-                      </span>
+                      </button>
                       <span aria-hidden="true">&middot;</span>
                       <span>{post.publishedAt}</span>
                       <span aria-hidden="true">&middot;</span>
@@ -237,9 +296,21 @@ export const BlogListPage: React.FC<BlogListPageProps> = ({
                   </div>
 
                   <div className="pt-3 border-t theme-border flex items-center justify-between gap-4 text-xs">
-                    <span className="theme-text-muted truncate">
-                      {post.tags.slice(0, 3).join(' · ')}
-                    </span>
+                    <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
+                      {post.tags.slice(0, 2).map((tag) => (
+                        <button
+                          key={tag}
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onNavigate(`/tag/${slugifyTaxonomy(tag)}`);
+                          }}
+                          className="theme-text-muted hover:text-[var(--brand-accent)] truncate"
+                        >
+                          #{tag}
+                        </button>
+                      ))}
+                    </div>
                     <span className="inline-flex items-center gap-1 font-semibold brand-text-accent shrink-0">
                       <span>{t('সম্পূর্ণ পড়ুন', 'Read Article')}</span>
                       <ArrowRight className="w-3.5 h-3.5" />

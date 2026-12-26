@@ -1,6 +1,5 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
+import type { AppDatabase } from './serverDb.ts';
 import { CORE_CMS_PAGE_IDS, DEFAULT_CMS_PAGES } from './src/data/defaultCmsPages.ts';
 import type {
   CmsContainerWidth,
@@ -255,34 +254,22 @@ export function sanitizeSnapshot(
 }
 
 export class CmsPagesStore {
-  private readonly filePath: string;
+  private readonly db: AppDatabase;
   private pages: Map<string, CmsPageRecord>;
 
-  constructor(dataDir: string) {
-    this.filePath = path.join(dataDir, 'cms-pages.json');
+  constructor(db: AppDatabase) {
+    this.db = db;
     this.pages = new Map();
     this.load();
   }
 
+  public reloadFromDb(): void {
+    this.pages.clear();
+    this.load();
+  }
+
   private load(): void {
-    let loadedRecords: CmsPageRecord[] = [];
-    let fileExisted = false;
-
-    try {
-      if (fs.existsSync(this.filePath)) {
-        fileExisted = true;
-        const raw = fs.readFileSync(this.filePath, 'utf8');
-        const parsed = JSON.parse(raw) as { pages?: CmsPageRecord[] } | CmsPageRecord[];
-        loadedRecords = Array.isArray(parsed)
-          ? parsed
-          : Array.isArray(parsed?.pages)
-            ? parsed.pages
-            : [];
-      }
-    } catch (err) {
-      console.warn('Could not load cms-pages.json, restoring defaults for missing entries:', err);
-    }
-
+    const loadedRecords = this.db.getAllCmsPages() as unknown as CmsPageRecord[];
     for (const rec of loadedRecords) {
       if (rec && typeof rec.id === 'string' && rec.id.trim()) {
         this.pages.set(rec.id, rec);
@@ -290,37 +277,28 @@ export class CmsPagesStore {
     }
 
     // Only fill missing default pages — never overwrite admin-saved pages!
-    let mutated = !fileExisted;
     for (const def of DEFAULT_CMS_PAGES) {
       if (!this.pages.has(def.id)) {
-        this.pages.set(def.id, structuredClone(def));
-        mutated = true;
+        const clone = structuredClone(def);
+        this.pages.set(def.id, clone);
+        this.db.saveCmsPage(clone.id, clone as unknown as Record<string, unknown>);
       }
-    }
-
-    if (mutated) {
-      this.persist();
     }
   }
 
-  private persist(): void {
-    const dir = path.dirname(this.filePath);
-    fs.mkdirSync(dir, { recursive: true });
-    const tmp = `${this.filePath}.tmp.${process.pid}`;
-    fs.writeFileSync(
-      tmp,
-      JSON.stringify(
-        {
-          version: 1,
-          updatedAt: new Date().toISOString(),
-          pages: Array.from(this.pages.values()),
-        },
-        null,
-        2,
-      ),
-      'utf8',
-    );
-    fs.renameSync(tmp, this.filePath);
+  private persist(changedId?: string): void {
+    if (changedId) {
+      const rec = this.pages.get(changedId);
+      if (rec) {
+        this.db.saveCmsPage(changedId, rec as unknown as Record<string, unknown>);
+      } else {
+        this.db.deleteCmsPage(changedId);
+      }
+      return;
+    }
+    for (const [id, rec] of this.pages.entries()) {
+      this.db.saveCmsPage(id, rec as unknown as Record<string, unknown>);
+    }
   }
 
   getAllAdminRecords(): CmsPageRecord[] {
@@ -398,7 +376,7 @@ export class CmsPagesStore {
       lastModifiedBy: `${adminUser.displayName} (${adminUser.email})`,
     };
     this.pages.set(pageId, updated);
-    this.persist();
+    this.persist(pageId);
     return updated;
   }
 
@@ -581,7 +559,7 @@ export class CmsPagesStore {
     };
 
     this.pages.set(id, record);
-    this.persist();
+    this.persist(id);
     return record;
   }
 
@@ -594,6 +572,6 @@ export class CmsPagesStore {
       throw new Error('CORE_PAGE_PROTECTED');
     }
     this.pages.delete(pageId);
-    this.persist();
+    this.persist(pageId);
   }
 }

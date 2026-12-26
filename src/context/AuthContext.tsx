@@ -71,7 +71,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [sessionToken, setSessionToken] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null;
     try {
-      return window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+      const saved = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+      // Only restore offline static-host browser fallback tokens; server sessions use HttpOnly cookies
+      return saved && isBrowserSessionToken(saved) ? saved : null;
     } catch {
       return null;
     }
@@ -81,7 +83,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setSessionToken(token);
     if (typeof window === 'undefined') return;
     try {
-      if (token) {
+      if (token && isBrowserSessionToken(token)) {
         window.sessionStorage.setItem(SESSION_STORAGE_KEY, token);
       } else {
         window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
@@ -160,33 +162,34 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   useEffect(() => {
     let active = true;
+    let checkingServerSession = false;
     const saved =
       typeof window !== 'undefined' ? window.sessionStorage.getItem(SESSION_STORAGE_KEY) : null;
-    if (saved) {
-      if (isBrowserSessionToken(saved)) {
-        const localUser = getBrowserUserFromToken(saved);
-        if (localUser) {
-          setUser(mapServerUser(localUser as unknown as Record<string, unknown>));
-        } else {
-          saveSessionToken(null);
-        }
-        setAuthReady(true);
+
+    if (saved && isBrowserSessionToken(saved)) {
+      const localUser = getBrowserUserFromToken(saved);
+      if (localUser) {
+        setUser(mapServerUser(localUser as unknown as Record<string, unknown>));
       } else {
-        fetch('/api/auth/me', { headers: { Authorization: `Bearer ${saved}` } })
-          .then((res) => parseApiJson<{ user?: Record<string, unknown> }>(res))
-          .then((parsed) => {
-            if (!active) return;
-            if (parsed.ok && parsed.data?.user) {
-              setUser(mapServerUser(parsed.data.user));
-            } else {
-              saveSessionToken(null);
-            }
-            setAuthReady(true);
-          })
-          .catch(() => {
-            if (active) setAuthReady(true);
-          });
+        saveSessionToken(null);
       }
+      setAuthReady(true);
+    } else {
+      checkingServerSession = true;
+      // Clear any legacy server token stored in sessionStorage in favor of HttpOnly cookie
+      if (saved) saveSessionToken(null);
+      fetch('/api/auth/session', { credentials: 'include', cache: 'no-store' })
+        .then((res) => parseApiJson<{ authenticated?: boolean; user?: Record<string, unknown> | null }>(res))
+        .then((parsed) => {
+          if (!active) return;
+          if (parsed.ok && parsed.data?.authenticated && parsed.data?.user) {
+            setUser(mapServerUser(parsed.data.user));
+          }
+          setAuthReady(true);
+        })
+        .catch(() => {
+          if (active) setAuthReady(true);
+        });
     }
 
     const unsub = onAuthStateChanged(auth, async (fbUser) => {
@@ -206,7 +209,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setFirebaseEmailVerified(false);
         setUser((prev) => (prev?.authSource === 'session' ? prev : null));
       }
-      if (!saved) {
+      if (!checkingServerSession) {
         setAuthReady(true);
       }
     });
@@ -285,6 +288,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         const res = await fetch('/api/auth/login', {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ identifier, email: identifier, password }),
         });
@@ -318,6 +322,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         const res = await fetch('/api/auth/register', {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ displayName, email, password }),
         });
@@ -364,6 +369,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         const res = await fetch('/api/auth/claim-admin', {
           method: 'POST',
+          credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             identifier,
@@ -502,23 +508,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const changePassword = useCallback(
     async (currentPassword: string, newPassword: string) => {
       const token = await getAuthHeaderToken();
-      if (!token) throw new Error('Not authenticated.');
-      if (isBrowserSessionToken(token)) {
+      if (token && isBrowserSessionToken(token)) {
         const updated = await updateBrowserUserPassword(token, currentPassword, newPassword);
         setUser(mapServerUser(updated as unknown as Record<string, unknown>));
         return;
       }
       try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (token) headers['Authorization'] = `Bearer ${token}`;
         const res = await fetch('/api/auth/change-password', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
+          credentials: 'include',
+          headers,
           body: JSON.stringify({ currentPassword, newPassword }),
         });
-        const parsed = await parseApiJson<{ user?: Record<string, unknown>; error?: string }>(res);
-        if (parsed.isHtmlFallback && isBrowserSessionToken(token)) {
+        const parsed = await parseApiJson<{
+          token?: string;
+          user?: Record<string, unknown>;
+          error?: string;
+        }>(res);
+        if (parsed.isHtmlFallback && token && isBrowserSessionToken(token)) {
           const updated = await updateBrowserUserPassword(token, currentPassword, newPassword);
           setUser(mapServerUser(updated as unknown as Record<string, unknown>));
           return;
@@ -526,9 +535,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (!parsed.ok || !parsed.data?.user) {
           throw new Error(parsed.data?.error || parsed.errorMessage || 'Failed to update password.');
         }
+        if (parsed.data.token) {
+          saveSessionToken(parsed.data.token);
+        }
         setUser(mapServerUser(parsed.data.user));
       } catch (err) {
-        if (err instanceof TypeError && isBrowserSessionToken(token)) {
+        if (err instanceof TypeError && token && isBrowserSessionToken(token)) {
           const updated = await updateBrowserUserPassword(token, currentPassword, newPassword);
           setUser(mapServerUser(updated as unknown as Record<string, unknown>));
           return;
@@ -536,7 +548,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         throw err;
       }
     },
-    [getAuthHeaderToken],
+    [getAuthHeaderToken, saveSessionToken],
   );
 
   const updateProfile = useCallback(
@@ -590,19 +602,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       const token = await getAuthHeaderToken();
-      if (!token) throw new Error('Session expired.');
-      if (isBrowserSessionToken(token)) {
+      if (token && isBrowserSessionToken(token)) {
         const updated = updateBrowserUserProfile(token, updates);
         setUser(mapServerUser(updated as unknown as Record<string, unknown>));
         return;
       }
       try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (token) headers['Authorization'] = `Bearer ${token}`;
         const res = await fetch('/api/auth/profile', {
           method: 'PATCH',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
+          credentials: 'include',
+          headers,
           body: JSON.stringify(updates),
         });
         const parsed = await parseApiJson<{ user?: Record<string, unknown>; error?: string }>(res);
@@ -626,12 +637,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   const logout = useCallback(async () => {
+    const token = sessionToken;
+    if (!token || !isBrowserSessionToken(token)) {
+      const headers: Record<string, string> = {};
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+      }).catch(() => {});
+    }
     saveSessionToken(null);
     setUser(null);
     if (auth.currentUser) {
       await signOutFirebase();
     }
-  }, [saveSessionToken]);
+  }, [sessionToken, saveSessionToken]);
 
   const isCloudConnected = Boolean(firebaseEmail && firebaseEmailVerified);
 

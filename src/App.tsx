@@ -217,6 +217,12 @@ function AppShell() {
   const blogSlugMatch = normalizedPath.startsWith('/blog/')
     ? normalizedPath.slice('/blog/'.length)
     : null;
+  const categorySlugMatch = normalizedPath.startsWith('/category/')
+    ? decodeURIComponent(normalizedPath.slice('/category/'.length))
+    : null;
+  const tagSlugMatch = normalizedPath.startsWith('/tag/')
+    ? decodeURIComponent(normalizedPath.slice('/tag/'.length))
+    : null;
 
   const activeProject = projectSlugMatch
     ? projects.find((p) => p.slug === projectSlugMatch || p.id === projectSlugMatch) || null
@@ -274,6 +280,36 @@ function AppShell() {
         ],
       };
     }
+    if (categorySlugMatch) {
+      const label = categorySlugMatch.replace(/-/g, ' ');
+      return {
+        title: `${label} – ${t('ক্যাটাগরি', 'Category')} | ${mainConfig.siteTitle}`,
+        description: `${t('এই ক্যাটাগরির সব প্রকাশিত লেখা:', 'All published articles in')} ${label}.`,
+        image: seoConfig.ogImage,
+        type: 'website' as const,
+        article: null,
+        breadcrumbs: [
+          { name: t('হোম', 'Home'), path: '/' },
+          { name: t('ব্লগ', 'Journal'), path: '/blog' },
+          { name: label, path: normalizedPath },
+        ],
+      };
+    }
+    if (tagSlugMatch) {
+      const label = tagSlugMatch.replace(/-/g, ' ');
+      return {
+        title: `#${label} – ${t('ট্যাগ', 'Tag')} | ${mainConfig.siteTitle}`,
+        description: `${t('এই ট্যাগের সব প্রকাশিত লেখা:', 'All published articles tagged')} ${label}.`,
+        image: seoConfig.ogImage,
+        type: 'website' as const,
+        article: null,
+        breadcrumbs: [
+          { name: t('হোম', 'Home'), path: '/' },
+          { name: t('ব্লগ', 'Journal'), path: '/blog' },
+          { name: `#${label}`, path: normalizedPath },
+        ],
+      };
+    }
     const routeKey = normalizedPath === '/' ? 'home' : normalizedPath.slice(1);
     const override = seoConfig.pageOverrides[routeKey];
     const cmsSeoTitle = matchedCmsEntry?.published.seoTitle?.trim();
@@ -286,7 +322,7 @@ function AppShell() {
       article: null,
       breadcrumbs: undefined,
     };
-  }, [activeProject, activePost, normalizedPath, mainConfig.siteTitle, seoConfig, lang, t, matchedCmsEntry]);
+  }, [activeProject, activePost, categorySlugMatch, tagSlugMatch, normalizedPath, mainConfig.siteTitle, seoConfig, lang, t, matchedCmsEntry]);
 
   const renderPage = () => {
     if (loading) return <PageLoader />;
@@ -365,7 +401,7 @@ function AppShell() {
         />
       );
     }
-    if (normalizedPath === '/blog') {
+    if (normalizedPath === '/blog' || categorySlugMatch || tagSlugMatch) {
       return (
         <BlogListPage
           posts={posts}
@@ -373,6 +409,8 @@ function AppShell() {
           onBookmarkChange={handleBookmarkChange}
           onNavigate={navigate}
           cmsPage={cmsPages['blog']?.published}
+          initialCategorySlug={categorySlugMatch}
+          initialTagSlug={tagSlugMatch}
         />
       );
     }

@@ -191,64 +191,62 @@ function writeBrowserCmsList(collectionName: CmsListKey, items: Array<Record<str
   }
 }
 
-function pickNewerConfigEntry(
-  key: SiteConfigKey,
-  a?: { payload: Record<string, unknown>; updatedAtMs: number },
-  b?: { payload: Record<string, unknown>; updatedAtMs: number },
-): { payload: Record<string, unknown>; updatedAtMs: number } | undefined {
-  if (!a) return b;
-  if (!b) return a;
-  const aTs = key === 'main' ? getMainEntryTimestamp(a) : Number(a.updatedAtMs || 0);
-  const bTs = key === 'main' ? getMainEntryTimestamp(b) : Number(b.updatedAtMs || 0);
-  return bTs >= aTs ? b : a;
+function buildServerAuthHeaders(
+  bearerToken?: string | null,
+  extra?: Record<string, string>,
+): Record<string, string> {
+  const headers: Record<string, string> = { ...(extra || {}) };
+  if (bearerToken && !isBrowserSessionToken(bearerToken)) {
+    headers['Authorization'] = `Bearer ${bearerToken}`;
+  }
+  return headers;
+}
+
+export function isPostLiveNow(post: Pick<BlogPostItem, 'status' | 'scheduledFor'>): boolean {
+  if (post.status === 'published') return true;
+  if (post.status === 'scheduled' && post.scheduledFor) {
+    const t = Date.parse(post.scheduledFor);
+    return Number.isFinite(t) && t <= Date.now();
+  }
+  return false;
 }
 
 async function fetchServerSiteConfigs(): Promise<
   Partial<Record<SiteConfigKey, { payload: Record<string, unknown>; updatedAtMs: number }>>
 > {
-  const localFallback = readBrowserCmsConfigs();
-  const keys: SiteConfigKey[] = ['main', 'seo', 'homepage', 'biography', 'videos', 'ecommerce'];
-  const baseMerged: Partial<
-    Record<SiteConfigKey, { payload: Record<string, unknown>; updatedAtMs: number }>
-  > = { ...localFallback };
-
   try {
     const res = await fetch('/api/site-config', { cache: 'no-store' });
     const parsed = await parseApiJson<{
       configs?: Partial<Record<SiteConfigKey, { payload: Record<string, unknown>; updatedAtMs: number }>>;
     }>(res);
-    if (!parsed.ok || !parsed.data?.configs) return baseMerged;
-
-    const merged: Partial<
-      Record<SiteConfigKey, { payload: Record<string, unknown>; updatedAtMs: number }>
-    > = {};
-    for (const key of keys) {
-      const best = pickNewerConfigEntry(key, baseMerged[key], parsed.data.configs[key]);
-      if (best) merged[key] = best;
+    // When server SQLite responds cleanly, treat it as authoritative (never let stale localStorage override it)
+    if (parsed.ok && parsed.data?.configs) {
+      return parsed.data.configs;
     }
-    return merged;
+    if (!isApiUnavailableResult(parsed)) {
+      return {};
+    }
   } catch {
-    return baseMerged;
+    // Fall through to local browser fallback only when server API is unreachable (static hosting)
   }
+  return readBrowserCmsConfigs();
 }
 
 async function postServerSiteConfig(
   configType: SiteConfigKey,
   payload: unknown,
-  bearerToken: string,
+  bearerToken?: string | null,
   timestampMs = Date.now(),
 ): Promise<number> {
-  if (isBrowserSessionToken(bearerToken)) {
+  if (bearerToken && isBrowserSessionToken(bearerToken)) {
     writeBrowserCmsConfig(configType, payload as Record<string, unknown>, timestampMs);
     return timestampMs;
   }
   try {
     const res = await fetch(`/api/admin/site-config/${encodeURIComponent(configType)}`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${bearerToken}`,
-      },
+      credentials: 'include',
+      headers: buildServerAuthHeaders(bearerToken, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ payload }),
     });
     const parsed = await parseApiJson<{ error?: string; updatedAtMs?: number; payload?: Record<string, unknown> }>(res);
@@ -260,11 +258,6 @@ async function postServerSiteConfig(
       throw new Error(parsed.data?.error || parsed.errorMessage || 'Failed to save configuration.');
     }
     const savedAt = Number(parsed.data?.updatedAtMs || timestampMs);
-    writeBrowserCmsConfig(
-      configType,
-      (parsed.data?.payload || payload) as Record<string, unknown>,
-      savedAt,
-    );
     return savedAt;
   } catch (err) {
     if (err instanceof TypeError) {
@@ -278,55 +271,42 @@ async function postServerSiteConfig(
 async function fetchServerCmsLists(bearerToken?: string | null): Promise<
   Partial<Record<CmsListKey, { items: Array<Record<string, unknown>>; updatedAtMs: number }>>
 > {
-  const localFallback = readBrowserCmsLists();
-  const listKeys: CmsListKey[] = ['projects', 'skills', 'blog_posts', 'media_assets'];
-  const baseMerged: Partial<
-    Record<CmsListKey, { items: Array<Record<string, unknown>>; updatedAtMs: number }>
-  > = { ...localFallback };
-
   try {
-    const headers: Record<string, string> = {};
-    if (bearerToken && !isBrowserSessionToken(bearerToken)) {
-      headers['Authorization'] = `Bearer ${bearerToken}`;
-    }
-    const res = await fetch('/api/cms-lists', { headers, cache: 'no-store' });
+    const res = await fetch('/api/cms-lists', {
+      credentials: 'include',
+      headers: buildServerAuthHeaders(bearerToken),
+      cache: 'no-store',
+    });
     const parsed = await parseApiJson<{
       lists?: Partial<Record<CmsListKey, { items: Array<Record<string, unknown>>; updatedAtMs: number }>>;
     }>(res);
-    if (!parsed.ok || !parsed.data?.lists) return baseMerged;
-    const merged: Partial<
-      Record<CmsListKey, { items: Array<Record<string, unknown>>; updatedAtMs: number }>
-    > = { ...baseMerged };
-    for (const k of listKeys) {
-      const apiEntry = parsed.data.lists[k];
-      if (!apiEntry) continue;
-      const cur = merged[k];
-      if (!cur || (apiEntry.updatedAtMs || 0) >= (cur.updatedAtMs || 0)) {
-        merged[k] = apiEntry;
-      }
+    // When server SQLite responds cleanly, treat it as authoritative
+    if (parsed.ok && parsed.data?.lists) {
+      return parsed.data.lists;
     }
-    return merged;
+    if (!isApiUnavailableResult(parsed)) {
+      return {};
+    }
   } catch {
-    return baseMerged;
+    // Fall back to local browser storage only when server API is unreachable (static hosting)
   }
+  return readBrowserCmsLists();
 }
 
 async function postServerCmsList(
   collectionName: CmsListKey,
   items: unknown[],
-  bearerToken: string,
+  bearerToken?: string | null,
 ): Promise<void> {
-  if (isBrowserSessionToken(bearerToken)) {
+  if (bearerToken && isBrowserSessionToken(bearerToken)) {
     writeBrowserCmsList(collectionName, items as Array<Record<string, unknown>>);
     return;
   }
   try {
     const res = await fetch(`/api/admin/cms-lists/${encodeURIComponent(collectionName)}`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${bearerToken}`,
-      },
+      credentials: 'include',
+      headers: buildServerAuthHeaders(bearerToken, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ items }),
     });
     const parsed = await parseApiJson<{ error?: string }>(res);
@@ -337,7 +317,6 @@ async function postServerCmsList(
     if (!parsed.ok) {
       throw new Error(parsed.data?.error || parsed.errorMessage || 'Failed to save content list.');
     }
-    writeBrowserCmsList(collectionName, items as Array<Record<string, unknown>>);
   } catch (err) {
     if (err instanceof TypeError) {
       writeBrowserCmsList(collectionName, items as Array<Record<string, unknown>>);
@@ -492,9 +471,6 @@ export async function saveSiteConfig(
       : payload;
 
   if (!auth.currentUser) {
-    if (!bearerToken) {
-      throw new Error('Administrator session expired. Please sign in again to save changes.');
-    }
     await postServerSiteConfig(configType, normalizedPayload, bearerToken, now);
     return;
   }
@@ -592,9 +568,6 @@ export async function saveProject(
   };
 
   if (!auth.currentUser) {
-    if (!bearerToken) {
-      throw new Error('Administrator session expired. Please sign in again.');
-    }
     const current = await fetchProjects();
     const record: ProjectItem = { ...body, id };
     const next = current.some((p) => p.id === id)
@@ -630,9 +603,6 @@ export async function saveProject(
 
 export async function deleteProjectById(id: string, bearerToken?: string | null): Promise<void> {
   if (!auth.currentUser) {
-    if (!bearerToken) {
-      throw new Error('Administrator session expired. Please sign in again.');
-    }
     const current = await fetchProjects();
     const next = current.filter((p) => p.id !== id);
     await postServerCmsList('projects', next, bearerToken);
@@ -688,9 +658,6 @@ export async function saveSkill(
   };
 
   if (!auth.currentUser) {
-    if (!bearerToken) {
-      throw new Error('Administrator session expired. Please sign in again.');
-    }
     const current = await fetchSkills();
     const record: SkillItem = { ...body, id };
     const next = current.some((s) => s.id === id)
@@ -714,9 +681,6 @@ export async function saveSkill(
 
 export async function deleteSkillById(id: string, bearerToken?: string | null): Promise<void> {
   if (!auth.currentUser) {
-    if (!bearerToken) {
-      throw new Error('Administrator session expired. Please sign in again.');
-    }
     const current = await fetchSkills();
     const next = current.filter((s) => s.id !== id);
     await postServerCmsList('skills', next, bearerToken);
@@ -760,7 +724,7 @@ export async function fetchBlogPosts(
   const serverPosts = serverLists.blog_posts;
   if (serverPosts && Array.isArray(serverPosts.items) && serverPosts.updatedAtMs >= maxFsUpdated) {
     const typed = serverPosts.items as unknown as BlogPostItem[];
-    return includeUnpublished ? typed : typed.filter((p) => p.status === 'published');
+    return includeUnpublished ? typed : typed.filter((p) => isPostLiveNow(p));
   }
 
   return fsItems.length > 0 ? fsItems : DEFAULT_BLOG_POSTS;
@@ -803,9 +767,6 @@ export async function saveBlogPost(
   };
 
   if (!auth.currentUser) {
-    if (!bearerToken) {
-      throw new Error('Administrator session expired. Please sign in again.');
-    }
     const current = await fetchBlogPosts(true, bearerToken);
     const record: BlogPostItem = { ...body, id };
     const next = current.some((p) => p.id === id)
@@ -841,9 +802,6 @@ export async function saveBlogPost(
 
 export async function deleteBlogPostById(id: string, bearerToken?: string | null): Promise<void> {
   if (!auth.currentUser) {
-    if (!bearerToken) {
-      throw new Error('Administrator session expired. Please sign in again.');
-    }
     const current = await fetchBlogPosts(true, bearerToken);
     const next = current.filter((p) => p.id !== id);
     await postServerCmsList('blog_posts', next, bearerToken);
@@ -900,10 +858,11 @@ export async function fetchCommentsForPost(postId: string, isAdmin: boolean, cur
 
 export async function fetchAllComments(bearerToken?: string | null): Promise<BlogCommentItem[]> {
   if (!auth.currentUser) {
-    if (!bearerToken || isBrowserSessionToken(bearerToken)) return [];
+    if (bearerToken && isBrowserSessionToken(bearerToken)) return [];
     try {
       const res = await fetch('/api/admin/comments', {
-        headers: { Authorization: `Bearer ${bearerToken}` },
+        credentials: 'include',
+        headers: buildServerAuthHeaders(bearerToken),
       });
       const parsed = await parseApiJson<{ comments?: BlogCommentItem[] }>(res);
       return parsed.ok && parsed.data?.comments ? parsed.data.comments : [];
@@ -968,15 +927,10 @@ export async function moderateBlogComment(
   bearerToken?: string | null,
 ): Promise<void> {
   if (!auth.currentUser) {
-    if (!bearerToken) {
-      throw new Error('Administrator session required.');
-    }
     const res = await fetch(`/api/admin/comments/${encodeURIComponent(id)}`, {
       method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${bearerToken}`,
-      },
+      credentials: 'include',
+      headers: buildServerAuthHeaders(bearerToken, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ status }),
     });
     if (!res.ok) throw new Error('Unable to update comment status.');
@@ -995,12 +949,10 @@ export async function moderateBlogComment(
 
 export async function deleteBlogComment(id: string, bearerToken?: string | null): Promise<void> {
   if (!auth.currentUser) {
-    if (!bearerToken) {
-      throw new Error('Administrator session required.');
-    }
     const res = await fetch(`/api/admin/comments/${encodeURIComponent(id)}`, {
       method: 'DELETE',
-      headers: { Authorization: `Bearer ${bearerToken}` },
+      credentials: 'include',
+      headers: buildServerAuthHeaders(bearerToken),
     });
     if (!res.ok) throw new Error('Unable to delete comment.');
     return;
@@ -1057,10 +1009,11 @@ export async function submitContactMessage(input: {
 
 export async function fetchContactMessages(bearerToken?: string | null): Promise<ContactMessageItem[]> {
   if (!auth.currentUser) {
-    if (!bearerToken || isBrowserSessionToken(bearerToken)) return [];
+    if (bearerToken && isBrowserSessionToken(bearerToken)) return [];
     try {
       const res = await fetch('/api/admin/contacts', {
-        headers: { Authorization: `Bearer ${bearerToken}` },
+        credentials: 'include',
+        headers: buildServerAuthHeaders(bearerToken),
       });
       const parsed = await parseApiJson<{ contacts?: ContactMessageItem[] }>(res);
       return parsed.ok && parsed.data?.contacts ? parsed.data.contacts : [];
@@ -1083,15 +1036,10 @@ export async function updateContactMessageStatus(
   bearerToken?: string | null,
 ): Promise<void> {
   if (!auth.currentUser) {
-    if (!bearerToken) {
-      throw new Error('Administrator session required.');
-    }
     const res = await fetch(`/api/admin/contacts/${encodeURIComponent(id)}`, {
       method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${bearerToken}`,
-      },
+      credentials: 'include',
+      headers: buildServerAuthHeaders(bearerToken, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ status }),
     });
     if (!res.ok) throw new Error('Unable to update message status.');
@@ -1110,12 +1058,10 @@ export async function updateContactMessageStatus(
 
 export async function deleteContactMessage(id: string, bearerToken?: string | null): Promise<void> {
   if (!auth.currentUser) {
-    if (!bearerToken) {
-      throw new Error('Administrator session required.');
-    }
     const res = await fetch(`/api/admin/contacts/${encodeURIComponent(id)}`, {
       method: 'DELETE',
-      headers: { Authorization: `Bearer ${bearerToken}` },
+      credentials: 'include',
+      headers: buildServerAuthHeaders(bearerToken),
     });
     if (!res.ok) throw new Error('Unable to delete message.');
     return;
@@ -1186,9 +1132,6 @@ export async function saveMediaAssetRecord(
   };
 
   if (!auth.currentUser) {
-    if (!bearerToken) {
-      throw new Error('Administrator session expired. Please sign in again.');
-    }
     const current = await fetchMediaAssets();
     const record: MediaAssetItem = { ...body, id };
     const next = current.some((m) => m.id === id)
@@ -1211,11 +1154,46 @@ export async function saveMediaAssetRecord(
   }
 }
 
-export async function deleteMediaAsset(id: string, bearerToken?: string | null): Promise<void> {
+export async function deleteServerMedia(
+  idOrUrl: string,
+  bearerToken?: string | null,
+): Promise<boolean> {
+  if (bearerToken && isBrowserSessionToken(bearerToken)) return false;
+  try {
+    const listRes = await fetch('/api/admin/media', {
+      credentials: 'include',
+      headers: buildServerAuthHeaders(bearerToken),
+    });
+    const listParsed = await parseApiJson<{
+      media?: Array<{ id: string; url: string }>;
+    }>(listRes);
+    if (!listParsed.ok || !Array.isArray(listParsed.data?.media)) return false;
+    const match = listParsed.data.media.find(
+      (m) => m.id === idOrUrl || m.url === idOrUrl,
+    );
+    if (!match) return false;
+    const delRes = await fetch(`/api/admin/media/${encodeURIComponent(match.id)}`, {
+      method: 'DELETE',
+      credentials: 'include',
+      headers: buildServerAuthHeaders(bearerToken),
+    });
+    return delRes.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function deleteMediaAsset(
+  id: string,
+  bearerToken?: string | null,
+  assetUrl?: string,
+): Promise<void> {
+  // Remove backing file on server disk + SQLite media_files if this is a server upload
+  if (assetUrl?.startsWith('/uploads/') || !bearerToken || !isBrowserSessionToken(bearerToken)) {
+    await deleteServerMedia(assetUrl || id, bearerToken).catch(() => false);
+  }
+
   if (!auth.currentUser) {
-    if (!bearerToken) {
-      throw new Error('Administrator session expired. Please sign in again.');
-    }
     const current = await fetchMediaAssets();
     const next = current.filter((m) => m.id !== id);
     await postServerCmsList('media_assets', next, bearerToken);
@@ -1344,12 +1322,13 @@ export async function fetchAnalyticsSummary(bearerToken?: string | null): Promis
   topPaths: Array<{ path: string; count: number }>;
 }> {
   if (!auth.currentUser) {
-    if (!bearerToken || isBrowserSessionToken(bearerToken)) {
+    if (bearerToken && isBrowserSessionToken(bearerToken)) {
       return { totalViews: 0, byDevice: { desktop: 0, tablet: 0, mobile: 0 }, topPaths: [] };
     }
     try {
       const res = await fetch('/api/admin/analytics', {
-        headers: { Authorization: `Bearer ${bearerToken}` },
+        credentials: 'include',
+        headers: buildServerAuthHeaders(bearerToken),
       });
       const parsed = await parseApiJson<{
         totalViews: number;
@@ -1649,56 +1628,64 @@ async function deleteCmsPageFromFirestore(pageId: string): Promise<void> {
 }
 
 export async function fetchPublicCmsPages(): Promise<Record<string, PublicCmsPageEntry>> {
-  const fsPages = await fetchFirestoreCmsPages();
-  const browserSaved = readBrowserCmsPages();
-
-  let apiPages: PublicCmsPageEntry[] = [];
+  let apiUnavailable = false;
   try {
     const res = await fetch('/api/pages', { cache: 'no-store' });
     const parsed = await parseApiJson<{ pages?: Record<string, PublicCmsPageEntry> }>(res);
+    // Treat server SQLite pages as authoritative when available
     if (parsed.ok && parsed.data?.pages && typeof parsed.data.pages === 'object') {
-      apiPages = Object.values(parsed.data.pages);
+      const fsPages = await fetchFirestoreCmsPages();
+      const out: Record<string, PublicCmsPageEntry> = { ...parsed.data.pages };
+      for (const fp of fsPages) {
+        if (!fp || !fp.id) continue;
+        const existing = out[fp.id];
+        const fsTs = Date.parse(fp.lastPublishedAt || '') || 0;
+        const existingTs = existing ? Date.parse(existing.lastPublishedAt || '') || 0 : -1;
+        if (!existing || fsTs > existingTs) {
+          out[fp.id] = {
+            id: fp.id,
+            category: fp.category,
+            isCore: fp.isCore,
+            published: fp.published,
+            lastPublishedAt: fp.lastPublishedAt,
+            currentVersionNumber: fp.currentVersionNumber,
+          };
+        }
+      }
+      return out;
+    }
+    if (isApiUnavailableResult(parsed)) {
+      apiUnavailable = true;
     }
   } catch {
-    // Fall back to Firestore/browser/defaults when server API is unreachable
+    apiUnavailable = true;
   }
 
+  const fsPages = await fetchFirestoreCmsPages();
+  const browserSaved = apiUnavailable ? readBrowserCmsPages() : [];
   const mergedRecords = mergeCmsPageRecords(
     cloneCmsData(DEFAULT_CMS_PAGES),
     browserSaved,
     fsPages,
   );
-  const out = buildPublicMapFromRecords(mergedRecords);
-  for (const ap of apiPages) {
-    if (!ap || !ap.id) continue;
-    const existing = out[ap.id];
-    const apiTs = Date.parse(ap.lastPublishedAt || '') || 0;
-    const existingTs = existing ? Date.parse(existing.lastPublishedAt || '') || 0 : -1;
-    if (!existing || apiTs >= existingTs) {
-      out[ap.id] = ap;
-    }
-  }
-  return out;
+  return buildPublicMapFromRecords(mergedRecords);
 }
 
-export async function fetchAdminCmsPages(bearerToken: string): Promise<CmsPageRecord[]> {
-  if (!bearerToken) {
-    throw new Error('Administrator session is required to load page records.');
-  }
-  const browserSaved = readBrowserCmsPages();
+export async function fetchAdminCmsPages(bearerToken?: string | null): Promise<CmsPageRecord[]> {
   const fsPages = auth.currentUser ? await fetchFirestoreCmsPages() : [];
 
-  if (isBrowserSessionToken(bearerToken)) {
-    return mergeCmsPageRecords(DEFAULT_CMS_PAGES, browserSaved, fsPages);
+  if (bearerToken && isBrowserSessionToken(bearerToken)) {
+    return mergeCmsPageRecords(DEFAULT_CMS_PAGES, readBrowserCmsPages(), fsPages);
   }
   try {
     const res = await fetch('/api/admin/pages', {
-      headers: { Authorization: `Bearer ${bearerToken}` },
+      credentials: 'include',
+      headers: buildServerAuthHeaders(bearerToken),
       cache: 'no-store',
     });
     const parsed = await parseApiJson<{ pages?: CmsPageRecord[]; error?: string }>(res);
     if (isApiUnavailableResult(parsed)) {
-      return mergeCmsPageRecords(DEFAULT_CMS_PAGES, browserSaved, fsPages);
+      return mergeCmsPageRecords(DEFAULT_CMS_PAGES, readBrowserCmsPages(), fsPages);
     }
     if (!parsed.ok || !Array.isArray(parsed.data?.pages)) {
       throw new Error(parsed.data?.error || parsed.errorMessage || 'Failed to load CMS pages.');
@@ -1706,7 +1693,7 @@ export async function fetchAdminCmsPages(bearerToken: string): Promise<CmsPageRe
     return mergeCmsPageRecords(parsed.data.pages, fsPages);
   } catch (err) {
     if (err instanceof TypeError) {
-      return mergeCmsPageRecords(DEFAULT_CMS_PAGES, browserSaved, fsPages);
+      return mergeCmsPageRecords(DEFAULT_CMS_PAGES, readBrowserCmsPages(), fsPages);
     }
     throw err;
   }
@@ -1732,36 +1719,29 @@ function saveBrowserPageDraft(pageId: string, draft: CmsPageSnapshot): CmsPageRe
 export async function saveCmsPageDraft(
   pageId: string,
   draft: CmsPageSnapshot,
-  bearerToken: string,
+  bearerToken?: string | null,
 ): Promise<CmsPageRecord> {
-  if (!bearerToken) {
-    throw new Error('Administrator session expired. Please sign in again.');
-  }
   if (auth.currentUser) {
     const updated = saveBrowserPageDraft(pageId, draft);
     await saveCmsPageToFirestore(updated);
-    if (!isBrowserSessionToken(bearerToken)) {
+    if (!bearerToken || !isBrowserSessionToken(bearerToken)) {
       await fetch(`/api/admin/pages/${encodeURIComponent(pageId)}/draft`, {
         method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${bearerToken}`,
-        },
+        credentials: 'include',
+        headers: buildServerAuthHeaders(bearerToken, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({ draft }),
       }).catch(() => {});
     }
     return updated;
   }
-  if (isBrowserSessionToken(bearerToken)) {
+  if (bearerToken && isBrowserSessionToken(bearerToken)) {
     return saveBrowserPageDraft(pageId, draft);
   }
   try {
     const res = await fetch(`/api/admin/pages/${encodeURIComponent(pageId)}/draft`, {
       method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${bearerToken}`,
-      },
+      credentials: 'include',
+      headers: buildServerAuthHeaders(bearerToken, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ draft }),
     });
     const parsed = await parseApiJson<{ page?: CmsPageRecord; error?: string }>(res);
@@ -1771,11 +1751,6 @@ export async function saveCmsPageDraft(
     if (!parsed.ok || !parsed.data?.page) {
       throw new Error(parsed.data?.error || parsed.errorMessage || 'Failed to save draft.');
     }
-    const pages = readBrowserCmsPages();
-    const idx = pages.findIndex((p) => p.id === pageId);
-    if (idx >= 0) pages[idx] = parsed.data.page;
-    else pages.push(parsed.data.page);
-    writeBrowserCmsPages(pages);
     return parsed.data.page;
   } catch (err) {
     if (err instanceof TypeError) {
@@ -1827,36 +1802,29 @@ export async function publishCmsPage(
   pageId: string,
   snapshot: CmsPageSnapshot | null,
   summary: string,
-  bearerToken: string,
+  bearerToken?: string | null,
 ): Promise<CmsPageRecord> {
-  if (!bearerToken) {
-    throw new Error('Administrator session expired. Please sign in again.');
-  }
   if (auth.currentUser) {
     const updated = publishBrowserPage(pageId, snapshot, summary);
     await saveCmsPageToFirestore(updated);
-    if (!isBrowserSessionToken(bearerToken)) {
+    if (!bearerToken || !isBrowserSessionToken(bearerToken)) {
       await fetch(`/api/admin/pages/${encodeURIComponent(pageId)}/publish`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${bearerToken}`,
-        },
+        credentials: 'include',
+        headers: buildServerAuthHeaders(bearerToken, { 'Content-Type': 'application/json' }),
         body: JSON.stringify({ snapshot, summary }),
       }).catch(() => {});
     }
     return updated;
   }
-  if (isBrowserSessionToken(bearerToken)) {
+  if (bearerToken && isBrowserSessionToken(bearerToken)) {
     return publishBrowserPage(pageId, snapshot, summary);
   }
   try {
     const res = await fetch(`/api/admin/pages/${encodeURIComponent(pageId)}/publish`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${bearerToken}`,
-      },
+      credentials: 'include',
+      headers: buildServerAuthHeaders(bearerToken, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ snapshot, summary }),
     });
     const parsed = await parseApiJson<{ page?: CmsPageRecord; error?: string }>(res);
@@ -1866,11 +1834,6 @@ export async function publishCmsPage(
     if (!parsed.ok || !parsed.data?.page) {
       throw new Error(parsed.data?.error || parsed.errorMessage || 'Failed to publish page changes.');
     }
-    const pages = readBrowserCmsPages();
-    const idx = pages.findIndex((p) => p.id === pageId);
-    if (idx >= 0) pages[idx] = parsed.data.page;
-    else pages.push(parsed.data.page);
-    writeBrowserCmsPages(pages);
     return parsed.data.page;
   } catch (err) {
     if (err instanceof TypeError) {
@@ -1900,26 +1863,21 @@ export async function restoreCmsPageVersion(
   pageId: string,
   versionId: string,
   mode: 'draft' | 'publish',
-  bearerToken: string,
+  bearerToken?: string | null,
 ): Promise<CmsPageRecord> {
-  if (!bearerToken) {
-    throw new Error('Administrator session expired. Please sign in again.');
-  }
   if (auth.currentUser) {
     const updated = restoreBrowserPageVersion(pageId, versionId, mode);
     await saveCmsPageToFirestore(updated);
     return updated;
   }
-  if (isBrowserSessionToken(bearerToken)) {
+  if (bearerToken && isBrowserSessionToken(bearerToken)) {
     return restoreBrowserPageVersion(pageId, versionId, mode);
   }
   try {
     const res = await fetch(`/api/admin/pages/${encodeURIComponent(pageId)}/restore`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${bearerToken}`,
-      },
+      credentials: 'include',
+      headers: buildServerAuthHeaders(bearerToken, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ versionId, mode }),
     });
     const parsed = await parseApiJson<{ page?: CmsPageRecord; error?: string }>(res);
@@ -2002,26 +1960,21 @@ export async function createCmsCustomPage(
     subtitleEn?: string;
     subtitleBn?: string;
   },
-  bearerToken: string,
+  bearerToken?: string | null,
 ): Promise<CmsPageRecord> {
-  if (!bearerToken) {
-    throw new Error('Administrator session expired. Please sign in again.');
-  }
   if (auth.currentUser) {
     const created = createBrowserCustomPage(input);
     await saveCmsPageToFirestore(created);
     return created;
   }
-  if (isBrowserSessionToken(bearerToken)) {
+  if (bearerToken && isBrowserSessionToken(bearerToken)) {
     return createBrowserCustomPage(input);
   }
   try {
     const res = await fetch('/api/admin/pages', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${bearerToken}`,
-      },
+      credentials: 'include',
+      headers: buildServerAuthHeaders(bearerToken, { 'Content-Type': 'application/json' }),
       body: JSON.stringify(input),
     });
     const parsed = await parseApiJson<{ page?: CmsPageRecord; error?: string }>(res);
@@ -2049,23 +2002,24 @@ function deleteBrowserCustomPage(pageId: string): void {
   writeBrowserCmsPages(pages.filter((p) => p.id !== pageId));
 }
 
-export async function deleteCmsCustomPage(pageId: string, bearerToken: string): Promise<void> {
-  if (!bearerToken) {
-    throw new Error('Administrator session expired. Please sign in again.');
-  }
+export async function deleteCmsCustomPage(
+  pageId: string,
+  bearerToken?: string | null,
+): Promise<void> {
   if (auth.currentUser) {
     deleteBrowserCustomPage(pageId);
     await deleteCmsPageFromFirestore(pageId);
     return;
   }
-  if (isBrowserSessionToken(bearerToken)) {
+  if (bearerToken && isBrowserSessionToken(bearerToken)) {
     deleteBrowserCustomPage(pageId);
     return;
   }
   try {
     const res = await fetch(`/api/admin/pages/${encodeURIComponent(pageId)}`, {
       method: 'DELETE',
-      headers: { Authorization: `Bearer ${bearerToken}` },
+      credentials: 'include',
+      headers: buildServerAuthHeaders(bearerToken),
     });
     const parsed = await parseApiJson<{ ok?: boolean; error?: string }>(res);
     if (isApiUnavailableResult(parsed)) {
@@ -2161,4 +2115,88 @@ export function formatAdminSaveError(err: unknown, fallbackMessage: string): str
     return 'Daily cloud database quota exceeded. Please try again tomorrow.';
   }
   return err instanceof Error ? err.message : fallbackMessage;
+}
+
+// --- Server SQLite Database Backup, Restore & IndexNow ---
+export async function downloadDatabaseBackup(bearerToken?: string | null): Promise<string> {
+  const res = await fetch('/api/admin/backup', {
+    method: 'GET',
+    credentials: 'include',
+    headers: buildServerAuthHeaders(bearerToken),
+  });
+  if (!res.ok) {
+    const parsed = await parseApiJson<{ error?: string }>(res);
+    throw new Error(parsed.data?.error || parsed.errorMessage || 'Unable to download backup.');
+  }
+  const blob = await res.blob();
+  const filename = `site-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  return filename;
+}
+
+export async function restoreDatabaseBackup(
+  backupPayload: Record<string, unknown>,
+  bearerToken?: string | null,
+): Promise<{
+  configsRestored: number;
+  listsRestored: number;
+  pagesRestored: number;
+  mediaRestored: number;
+}> {
+  const res = await fetch('/api/admin/restore', {
+    method: 'POST',
+    credentials: 'include',
+    headers: buildServerAuthHeaders(bearerToken, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify(backupPayload),
+  });
+  const parsed = await parseApiJson<{
+    ok?: boolean;
+    error?: string;
+    configsRestored?: number;
+    listsRestored?: number;
+    pagesRestored?: number;
+    mediaRestored?: number;
+  }>(res);
+  if (!parsed.ok || !parsed.data?.ok) {
+    throw new Error(parsed.data?.error || parsed.errorMessage || 'Unable to restore backup.');
+  }
+  return {
+    configsRestored: Number(parsed.data.configsRestored || 0),
+    listsRestored: Number(parsed.data.listsRestored || 0),
+    pagesRestored: Number(parsed.data.pagesRestored || 0),
+    mediaRestored: Number(parsed.data.mediaRestored || 0),
+  };
+}
+
+export async function pingIndexNow(
+  urls?: string[],
+  bearerToken?: string | null,
+): Promise<{ ok: boolean; status: number; submitted: number }> {
+  const res = await fetch('/api/admin/seo/indexnow', {
+    method: 'POST',
+    credentials: 'include',
+    headers: buildServerAuthHeaders(bearerToken, { 'Content-Type': 'application/json' }),
+    body: JSON.stringify(urls ? { urls } : {}),
+  });
+  const parsed = await parseApiJson<{
+    ok?: boolean;
+    status?: number;
+    submitted?: number;
+    error?: string;
+  }>(res);
+  if (!parsed.ok || parsed.data?.error) {
+    throw new Error(parsed.data?.error || parsed.errorMessage || 'IndexNow request failed.');
+  }
+  return {
+    ok: Boolean(parsed.data?.ok),
+    status: Number(parsed.data?.status || 0),
+    submitted: Number(parsed.data?.submitted || 0),
+  };
 }

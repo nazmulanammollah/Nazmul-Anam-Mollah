@@ -8,6 +8,15 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { createServer as createViteServer } from 'vite';
 import firebaseConfig from './firebase-applet-config.json' with { type: 'json' };
 import { CmsPagesStore } from './serverCmsPages.ts';
+import {
+  AppDatabase,
+  isPublishablePost,
+  slugifyTaxonomy,
+  type DbBackupPayload,
+  type DbCommentRow,
+  type DbContactRow,
+  type DbStoredUser,
+} from './serverDb.ts';
 
 dotenv.config();
 
@@ -19,14 +28,12 @@ const IS_PROD =
   ((process.env['npm_lifecycle_event'] === 'start' ||
     process.env['npm_lifecycle_event'] === 'preview') &&
     HAS_DIST_BUILD);
-const UPLOADS_DIR = path.resolve(process.cwd(), 'uploads');
-const DATA_DIR = path.resolve(process.cwd(), 'data');
-const CMS_OVERRIDES_FILE = path.join(DATA_DIR, 'cms-overrides.json');
-const LOCAL_AUTH_FILE = path.join(DATA_DIR, 'local-auth.json');
-const LOCAL_ENGAGEMENT_FILE = path.join(DATA_DIR, 'local-engagement.json');
+const UPLOADS_DIR = path.resolve(process.cwd(), process.env['UPLOADS_DIR'] || 'uploads');
+const DATA_DIR = path.resolve(process.cwd(), process.env['DATA_DIR'] || 'data');
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 fs.mkdirSync(DATA_DIR, { recursive: true });
-const cmsPagesStore = new CmsPagesStore(DATA_DIR);
+const appDb = new AppDatabase(DATA_DIR);
+const cmsPagesStore = new CmsPagesStore(appDb);
 
 const ALLOWED_CONFIG_TYPES = ['main', 'seo', 'homepage', 'biography', 'videos', 'ecommerce'] as const;
 type ConfigTypeKey = (typeof ALLOWED_CONFIG_TYPES)[number];
@@ -102,36 +109,28 @@ function normalizeServerMainPayload(raw: Record<string, unknown>): Record<string
 }
 
 function loadCmsOverrides(): CmsOverridesStore {
-  try {
-    if (fs.existsSync(CMS_OVERRIDES_FILE)) {
-      const raw = fs.readFileSync(CMS_OVERRIDES_FILE, 'utf8');
-      const parsed = JSON.parse(raw) as Partial<CmsOverridesStore>;
-      const configs = parsed.configs && typeof parsed.configs === 'object' ? parsed.configs : {};
-      if (configs.main?.payload) {
-        configs.main = {
-          ...configs.main,
-          payload: normalizeServerMainPayload(configs.main.payload),
-        };
-      }
-      return {
-        configs,
-        lists: parsed.lists && typeof parsed.lists === 'object' ? parsed.lists : {},
-      };
-    }
-  } catch (err) {
-    console.warn('Could not load cms-overrides.json, starting fresh:', err);
+  const configs = appDb.getAllSiteConfigs() as CmsOverridesStore['configs'];
+  if (configs.main?.payload) {
+    configs.main = {
+      ...configs.main,
+      payload: normalizeServerMainPayload(configs.main.payload),
+    };
   }
-  return { configs: {}, lists: {} };
+  const lists = appDb.getAllCmsLists() as CmsOverridesStore['lists'];
+  return { configs, lists };
 }
 
 const cmsOverrides: CmsOverridesStore = loadCmsOverrides();
 
-function persistCmsOverrides(): void {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(CMS_OVERRIDES_FILE, JSON.stringify(cmsOverrides, null, 2), 'utf8');
+function persistCmsConfig(configType: ConfigTypeKey, payload: Record<string, unknown>, updatedAtMs: number): void {
+  appDb.saveSiteConfig(configType, payload, updatedAtMs);
 }
 
-// --- Local Engagement (Contacts, Analytics, Comments) ---
+function persistCmsList(collection: ListCollectionKey, items: Array<Record<string, unknown>>, updatedAtMs: number): void {
+  appDb.saveCmsList(collection, items, updatedAtMs);
+}
+
+// --- Local Engagement (SQLite-Backed Contacts, Analytics, Comments) ---
 interface LocalContactMessage {
   id: string;
   name: string;
@@ -163,35 +162,35 @@ interface LocalBlogComment {
   updatedAt: string;
 }
 
-interface LocalEngagementStore {
-  contacts: LocalContactMessage[];
-  analytics: LocalAnalyticsEvent[];
-  comments: LocalBlogComment[];
+function mapDbContact(c: DbContactRow): LocalContactMessage {
+  return {
+    ...c,
+    status: c.status === 'archived' ? 'replied' : c.status,
+  };
 }
 
-function loadLocalEngagement(): LocalEngagementStore {
-  try {
-    if (fs.existsSync(LOCAL_ENGAGEMENT_FILE)) {
-      const raw = fs.readFileSync(LOCAL_ENGAGEMENT_FILE, 'utf8');
-      const parsed = JSON.parse(raw) as Partial<LocalEngagementStore>;
-      return {
-        contacts: Array.isArray(parsed.contacts) ? parsed.contacts : [],
-        analytics: Array.isArray(parsed.analytics) ? parsed.analytics : [],
-        comments: Array.isArray(parsed.comments) ? parsed.comments : [],
-      };
-    }
-  } catch (err) {
-    console.warn('Could not load local-engagement.json, starting fresh:', err);
-  }
-  return { contacts: [], analytics: [], comments: [] };
+function mapDbComment(c: DbCommentRow): LocalBlogComment {
+  return {
+    ...c,
+    postSlug: c.postId,
+  };
 }
 
-const localEngagement: LocalEngagementStore = loadLocalEngagement();
-
-function persistLocalEngagement(): void {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(LOCAL_ENGAGEMENT_FILE, JSON.stringify(localEngagement, null, 2), 'utf8');
+function loadLocalEngagement() {
+  return {
+    contacts: appDb.listContacts().map(mapDbContact),
+    analytics: appDb.listAnalyticsEvents(5000).map((a) => ({
+      id: a.id,
+      path: a.path,
+      pageTitle: a.title,
+      deviceType: a.deviceType,
+      createdAt: a.createdAt,
+    })),
+    comments: appDb.listComments().map(mapDbComment),
+  };
 }
+
+let localEngagement = loadLocalEngagement();
 
 // --- Security & Session Primitives (Disk-Persisted for Node.js) ---
 interface StoredUser {
@@ -213,89 +212,19 @@ interface StoredUser {
   updatedAt?: string;
 }
 
-interface LocalAuthFileData {
-  version?: number;
-  sessionSecret?: string;
-  adminSetupCompleted?: boolean;
-  setupLocked?: boolean;
-  adminInitializedAt?: string | null;
-  adminPrimaryId?: string | null;
-  users?: StoredUser[];
-}
+const SESSION_COOKIE_NAME = 'nam_session';
+const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7;
 
-interface LoadedAuthState {
-  sessionSecret: string;
-  adminSetupCompleted: boolean;
-  setupLocked: boolean;
-  adminInitializedAt: string | null;
-  adminPrimaryId: string | null;
-  users: StoredUser[];
-  needsMetadataMigration: boolean;
-}
-
-function loadLocalAuth(): LoadedAuthState {
-  try {
-    if (fs.existsSync(LOCAL_AUTH_FILE)) {
-      const raw = fs.readFileSync(LOCAL_AUTH_FILE, 'utf8');
-      const parsed = JSON.parse(raw) as LocalAuthFileData;
-      const secret =
-        process.env['SESSION_SECRET'] && process.env['SESSION_SECRET'].length >= 16
-          ? process.env['SESSION_SECRET']
-          : parsed.sessionSecret && parsed.sessionSecret.length >= 16
-            ? parsed.sessionSecret
-            : crypto.randomBytes(32).toString('hex');
-      const users = Array.isArray(parsed.users) ? parsed.users : [];
-      const existingAdmin = users.find((u) => u && u.role === 'admin' && u.isActive);
-      const isAlreadyInitialized = Boolean(
-        parsed.adminSetupCompleted === true || parsed.setupLocked === true || existingAdmin,
-      );
-      const adminInitializedAt = isAlreadyInitialized
-        ? parsed.adminInitializedAt || existingAdmin?.createdAt || new Date().toISOString()
-        : null;
-      const adminPrimaryId = isAlreadyInitialized
-        ? parsed.adminPrimaryId || existingAdmin?.id || 'admin_primary'
-        : null;
-      const needsMetadataMigration =
-        isAlreadyInitialized &&
-        (parsed.adminSetupCompleted !== true || parsed.setupLocked !== true || !parsed.adminInitializedAt);
-
-      return {
-        sessionSecret: secret,
-        adminSetupCompleted: isAlreadyInitialized,
-        setupLocked: isAlreadyInitialized,
-        adminInitializedAt,
-        adminPrimaryId,
-        users,
-        needsMetadataMigration,
-      };
-    }
-  } catch (err) {
-    console.warn('Could not load local-auth.json, starting fresh:', err);
-  }
-  const secret =
-    process.env['SESSION_SECRET'] && process.env['SESSION_SECRET'].length >= 16
-      ? process.env['SESSION_SECRET']
-      : crypto.randomBytes(32).toString('hex');
-  return {
-    sessionSecret: secret,
-    adminSetupCompleted: false,
-    setupLocked: false,
-    adminInitializedAt: null,
-    adminPrimaryId: null,
-    users: [],
-    needsMetadataMigration: false,
-  };
-}
-
-const initialLocalAuth = loadLocalAuth();
-const SESSION_SECRET = initialLocalAuth.sessionSecret;
+const SESSION_SECRET = appDb.getOrCreateSessionSecret();
 
 const localAuthMeta = {
-  adminSetupCompleted: initialLocalAuth.adminSetupCompleted,
-  setupLocked: initialLocalAuth.setupLocked,
-  adminInitializedAt: initialLocalAuth.adminInitializedAt,
-  adminPrimaryId: initialLocalAuth.adminPrimaryId,
+  adminSetupCompleted: appDb.getMeta('admin_setup_completed') === 'true' || appDb.hasActiveAdmin(),
+  setupLocked: appDb.isAdminSetupLocked(),
+  adminInitializedAt: appDb.getMeta('admin_initialized_at'),
+  adminPrimaryId: appDb.getMeta('admin_primary_id'),
 };
+
+const initialUsersList: StoredUser[] = appDb.getAllUsers();
 
 const ENV_ADMIN_EMAIL = (process.env['ADMIN_INITIAL_EMAIL'] || '').trim().toLowerCase();
 const ENV_ADMIN_PASSWORD = (process.env['ADMIN_INITIAL_PASSWORD'] || '').trim();
@@ -325,50 +254,90 @@ function indexStoredUser(u: StoredUser): void {
   }
 }
 
-for (const u of initialLocalAuth.users) {
+for (const u of initialUsersList) {
   indexStoredUser(u);
 }
 
 function findUserByIdentifier(identifier: string): StoredUser | undefined {
   const normalized = identifier.trim().toLowerCase();
   if (!normalized) return undefined;
-  return usersByEmail.get(normalized) || usersByUsername.get(normalized);
+  return usersByEmail.get(normalized) || usersByUsername.get(normalized) || appDb.findUserByIdentifier(normalized);
 }
 
-function persistLocalAuth(): void {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  const tmpFile = `${LOCAL_AUTH_FILE}.tmp.${process.pid}`;
-  fs.writeFileSync(
-    tmpFile,
-    JSON.stringify(
-      {
-        version: 2,
-        sessionSecret: SESSION_SECRET,
-        adminSetupCompleted: localAuthMeta.adminSetupCompleted,
-        setupLocked: localAuthMeta.setupLocked,
-        adminInitializedAt: localAuthMeta.adminInitializedAt,
-        adminPrimaryId: localAuthMeta.adminPrimaryId,
-        users: Array.from(usersByEmail.values()),
-      },
-      null,
-      2,
-    ),
-    'utf8',
-  );
-  fs.renameSync(tmpFile, LOCAL_AUTH_FILE);
-}
-
-// Ensure persisted session secret & metadata exist without touching existing user credentials
-if (!fs.existsSync(LOCAL_AUTH_FILE) || initialLocalAuth.needsMetadataMigration) {
-  persistLocalAuth();
+function persistLocalAuth(changedUser?: StoredUser): void {
+  if (changedUser) {
+    appDb.upsertUser(changedUser as DbStoredUser);
+  } else {
+    for (const u of usersByEmail.values()) {
+      appDb.upsertUser(u as DbStoredUser);
+    }
+  }
+  if (localAuthMeta.adminSetupCompleted || localAuthMeta.setupLocked) {
+    appDb.lockAdminSetup(
+      localAuthMeta.adminPrimaryId || 'admin_primary',
+      localAuthMeta.adminInitializedAt || new Date().toISOString(),
+    );
+  }
 }
 
 function hasAnyLocalAdmin(): boolean {
-  return Array.from(usersByEmail.values()).some((u) => u.role === 'admin' && u.isActive);
+  return appDb.hasActiveAdmin() || Array.from(usersByEmail.values()).some((u) => u.role === 'admin' && u.isActive);
 }
 
 function isAdminSetupLocked(): boolean {
-  return Boolean(localAuthMeta.adminSetupCompleted || localAuthMeta.setupLocked || hasAnyLocalAdmin());
+  return Boolean(localAuthMeta.adminSetupCompleted || localAuthMeta.setupLocked || appDb.isAdminSetupLocked());
+}
+
+function parseCookies(req: Request): Record<string, string> {
+  const header = req.headers.cookie;
+  if (!header) return {};
+  const out: Record<string, string> = {};
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) out[key] = decodeURIComponent(val);
+  }
+  return out;
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  res.cookie(SESSION_COOKIE_NAME, token, {
+    httpOnly: true,
+    secure: isHttps,
+    sameSite: isHttps ? 'none' : 'lax',
+    partitioned: isHttps,
+    path: '/',
+    maxAge: SESSION_TTL_MS,
+  });
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const isHttps = req.secure || req.headers['x-forwarded-proto'] === 'https';
+  res.clearCookie(SESSION_COOKIE_NAME, {
+    httpOnly: true,
+    secure: isHttps,
+    sameSite: isHttps ? 'none' : 'lax',
+    partitioned: isHttps,
+    path: '/',
+  });
+}
+
+function isAllowedCookieMutationOrigin(req: Request): boolean {
+  const method = req.method.toUpperCase();
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
+  if (req.headers['x-requested-with']) return true;
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  try {
+    const originHost = new URL(origin).host.toLowerCase();
+    const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
+    return Boolean(expectedHost && originHost === expectedHost);
+  } catch {
+    return false;
+  }
 }
 
 const BCRYPT_ROUNDS = 12;
@@ -518,13 +487,28 @@ async function requireSessionOrFirebaseAuth(
   next: NextFunction,
 ): Promise<void> {
   const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+  const cookies = parseCookies(req);
+  const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice('Bearer '.length).trim() : '';
+  const cookieToken = cookies[SESSION_COOKIE_NAME] || '';
+  const usingCookieOnly = !bearerToken && Boolean(cookieToken);
+  const token = bearerToken || cookieToken;
+
+  if (!token) {
     res.status(401).json({ error: 'Unauthorized' });
     return;
   }
-  const token = authHeader.slice('Bearer '.length).trim();
+  if (usingCookieOnly && !isAllowedCookieMutationOrigin(req)) {
+    res.status(403).json({ error: 'Cross-site request blocked.' });
+    return;
+  }
+
   const session = verifyToken(token);
   if (session) {
+    const dbSession = appDb.getSession(token);
+    if (!dbSession) {
+      res.status(401).json({ error: 'Session expired or revoked. Please sign in again.' });
+      return;
+    }
     const user = findUserByIdentifier(session.email);
     if (!user || !user.isActive) {
       res.status(403).json({ error: 'Account inactive or unavailable' });
@@ -533,7 +517,7 @@ async function requireSessionOrFirebaseAuth(
     req.authUser = {
       uid: session.uid,
       email: user.email,
-      role: session.role,
+      role: user.role,
       source: 'session',
     };
     next();
@@ -758,12 +742,15 @@ async function startServer() {
       localAuthMeta.adminPrimaryId = adminUser.id;
       persistLocalAuth();
 
+      const expiresAt = Date.now() + SESSION_TTL_MS;
       const token = signToken({
         uid: adminUser.id,
         email: adminUser.email,
         role: 'admin',
-        exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
+        exp: expiresAt,
       });
+      appDb.createSession(token, adminUser.id, adminUser.email, 'admin', expiresAt);
+      setSessionCookie(req, res, token);
 
       res.status(201).json({
         token,
@@ -829,12 +816,15 @@ async function startServer() {
     };
     indexStoredUser(newUser);
     persistLocalAuth();
+    const expiresAt = Date.now() + SESSION_TTL_MS;
     const token = signToken({
       uid: newUser.id,
       email: newUser.email,
       role: 'user',
-      exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
+      exp: expiresAt,
     });
+    appDb.createSession(token, newUser.id, newUser.email, 'user', expiresAt);
+    setSessionCookie(req, res, token);
     res.status(201).json({ token, user: sanitizeUser(newUser) });
   });
 
@@ -876,13 +866,56 @@ async function startServer() {
       return;
     }
     clearLoginFailures(lockoutKey);
+    const expiresAt = Date.now() + SESSION_TTL_MS;
     const token = signToken({
       uid: user.id,
       email: user.email,
       role: user.role,
-      exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
+      exp: expiresAt,
     });
+    appDb.createSession(token, user.id, user.email, user.role, expiresAt);
+    setSessionCookie(req, res, token);
     res.json({ token, user: sanitizeUser(user) });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const authHeader = req.headers.authorization;
+    const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice('Bearer '.length).trim() : '';
+    const cookieToken = parseCookies(req)[SESSION_COOKIE_NAME] || '';
+    if (bearerToken) appDb.deleteSession(bearerToken);
+    if (cookieToken) appDb.deleteSession(cookieToken);
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
+  // Passive session check for browser hydration (avoids noisy 401 console error on public visits)
+  app.get('/api/auth/session', (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const authHeader = req.headers.authorization;
+    const cookies = parseCookies(req);
+    const bearerToken = authHeader?.startsWith('Bearer ') ? authHeader.slice('Bearer '.length).trim() : '';
+    const cookieToken = cookies[SESSION_COOKIE_NAME] || '';
+    const candidate = bearerToken || cookieToken;
+    if (!candidate) {
+      res.json({ authenticated: false, user: null });
+      return;
+    }
+    const payload = verifyToken(candidate);
+    if (!payload) {
+      res.json({ authenticated: false, user: null });
+      return;
+    }
+    const dbSession = appDb.getSession(candidate);
+    if (!dbSession || dbSession.userId !== payload.uid) {
+      res.json({ authenticated: false, user: null });
+      return;
+    }
+    const user = findUserByIdentifier(payload.email);
+    if (!user || !user.isActive) {
+      res.json({ authenticated: false, user: null });
+      return;
+    }
+    res.json({ authenticated: true, user: sanitizeUser(user) });
   });
 
   app.get('/api/auth/me', requireSessionOrFirebaseAuth, (req: AuthedRequest, res) => {
@@ -927,8 +960,19 @@ async function startServer() {
     user.hashAlgorithm = 'bcrypt';
     user.mustChangePassword = false;
     user.updatedAt = new Date().toISOString();
-    persistLocalAuth();
-    res.json({ user: sanitizeUser(user), message: 'Password updated successfully.' });
+    persistLocalAuth(user);
+    // Revoke other sessions on password change
+    appDb.deleteAllUserSessions(user.id);
+    const expiresAt = Date.now() + SESSION_TTL_MS;
+    const freshToken = signToken({
+      uid: user.id,
+      email: user.email,
+      role: user.role,
+      exp: expiresAt,
+    });
+    appDb.createSession(freshToken, user.id, user.email, user.role, expiresAt);
+    setSessionCookie(req, res, freshToken);
+    res.json({ token: freshToken, user: sanitizeUser(user), message: 'Password updated successfully.' });
   });
 
   app.get('/api/admin/security-status', requireSessionOrFirebaseAuth, (req: AuthedRequest, res) => {
@@ -1066,12 +1110,91 @@ async function startServer() {
       return;
     }
     fs.writeFileSync(resolvedTarget, buffer);
-    res.status(201).json({
-      url: `/uploads/${finalName}`,
-      name: finalName,
+    const mediaId = `med_${crypto.randomBytes(6).toString('hex')}`;
+    const url = `/uploads/${finalName}`;
+    const nowIso = new Date().toISOString();
+    // Validate magic bytes / reject active script content in uploaded SVGs
+    if (mimeType === 'image/svg+xml') {
+      const svgText = buffer.toString('utf8').toLowerCase();
+      if (svgText.includes('<script') || svgText.includes('javascript:') || /\bon[a-z]+\s*=/.test(svgText)) {
+        fs.unlinkSync(resolvedTarget);
+        res.status(400).json({ error: 'Unsafe SVG content is not permitted.' });
+        return;
+      }
+    }
+    const mediaRecord = {
+      id: mediaId,
+      filename: finalName,
+      originalName: String(filename || finalName).slice(0, 120),
       mimeType,
       sizeBytes: buffer.length,
-    });
+      url,
+      altText: '',
+      folder: 'uploads',
+      createdAt: nowIso,
+    };
+    appDb.upsertMediaFile(mediaRecord);
+    res.status(201).json(mediaRecord);
+  });
+
+  app.get('/api/admin/media', requireSessionOrFirebaseAuth, (req: AuthedRequest, res) => {
+    if (req.authUser?.role !== 'admin') {
+      res.status(403).json({ error: 'Administrator permission required.' });
+      return;
+    }
+    res.json({ media: appDb.listMediaFiles() });
+  });
+
+  app.delete('/api/admin/media/:id', requireSessionOrFirebaseAuth, (req: AuthedRequest, res) => {
+    if (req.authUser?.role !== 'admin') {
+      res.status(403).json({ error: 'Administrator permission required.' });
+      return;
+    }
+    const mediaId = req.params['id'] || '';
+    const record = appDb.getMediaFile(mediaId);
+    if (!record) {
+      res.status(404).json({ error: 'Media record not found.' });
+      return;
+    }
+    const filePath = path.resolve(UPLOADS_DIR, path.basename(record.filename));
+    if (filePath.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
+    }
+    appDb.deleteMediaFile(mediaId);
+    res.json({ ok: true, id: mediaId });
+  });
+
+  // --- Database Backup & Restore (Transactional SQLite) ---
+  app.get('/api/admin/backup', requireSessionOrFirebaseAuth, (req: AuthedRequest, res) => {
+    if (req.authUser?.role !== 'admin') {
+      res.status(403).json({ error: 'Administrator permission required.' });
+      return;
+    }
+    const backup = appDb.exportBackup();
+    const filename = `site-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(JSON.stringify(backup, null, 2));
+  });
+
+  app.post('/api/admin/restore', requireSessionOrFirebaseAuth, (req: AuthedRequest, res) => {
+    if (req.authUser?.role !== 'admin') {
+      res.status(403).json({ error: 'Administrator permission required.' });
+      return;
+    }
+    const body = req.body as Partial<DbBackupPayload> | undefined;
+    if (!body || typeof body !== 'object' || (!body.siteConfigs && !body.cmsLists && !body.cmsPages)) {
+      res.status(400).json({ error: 'Invalid backup payload.' });
+      return;
+    }
+    const summary = appDb.restoreBackup(body as DbBackupPayload, { preserveUsers: true });
+    // Reload in-memory caches cleanly from SQLite
+    const reloadedOverrides = loadCmsOverrides();
+    cmsOverrides.configs = reloadedOverrides.configs;
+    cmsOverrides.lists = reloadedOverrides.lists;
+    cmsPagesStore.reloadFromDb();
+    localEngagement = loadLocalEngagement();
+    res.json({ ok: true, ...summary });
   });
 
   // --- Dynamic YouTube Channel Sync Helper & Proxy (Auto-syncs every 10 minutes + SEO titles) ---
@@ -1405,7 +1528,11 @@ async function startServer() {
         },
         updatedAtMs: Date.now(),
       };
-      persistCmsOverrides();
+      persistCmsConfig(
+        'videos',
+        cmsOverrides.configs.videos.payload,
+        cmsOverrides.configs.videos.updatedAtMs,
+      );
       console.log(
         `[YouTube Auto-Sync] Synced ${result.videos.length} videos for ${result.channelHandle || channelHandle}`,
       );
@@ -1483,18 +1610,35 @@ async function startServer() {
           .map((item) => (typeof item['slug'] === 'string' ? item['slug'].trim() : ''))
           .filter((s) => /^[a-z0-9-]+$/.test(s))
       : [];
-    const persistedBlogSlugs = Array.isArray(cmsOverrides.lists.blog_posts?.items)
-      ? cmsOverrides.lists.blog_posts.items
-          .filter((item) => item['status'] === 'published')
-          .map((item) => (typeof item['slug'] === 'string' ? item['slug'].trim() : ''))
-          .filter((s) => /^[a-z0-9-]+$/.test(s))
+    const persistedBlogPosts = Array.isArray(cmsOverrides.lists.blog_posts?.items)
+      ? cmsOverrides.lists.blog_posts.items.filter((item) => isPublishablePost(item))
       : [];
+    const persistedBlogSlugs = persistedBlogPosts
+      .map((item) => (typeof item['slug'] === 'string' ? item['slug'].trim() : ''))
+      .filter((s) => /^[a-z0-9-]+$/.test(s));
+    const categorySlugs = Array.from(
+      new Set(
+        persistedBlogPosts
+          .map((item) => slugifyTaxonomy(String(item['categoryEn'] || item['category'] || '')))
+          .filter(Boolean),
+      ),
+    );
+    const tagSlugs = Array.from(
+      new Set(
+        persistedBlogPosts
+          .flatMap((item) => (Array.isArray(item['tags']) ? item['tags'] : []))
+          .map((t) => slugifyTaxonomy(String(t || '')))
+          .filter(Boolean),
+      ),
+    );
     const mergedProjectSlugs = Array.from(new Set([...persistedProjectSlugs, ...seoCache.projectSlugs]));
     const mergedBlogSlugs = Array.from(new Set([...persistedBlogSlugs, ...seoCache.blogSlugs]));
 
     const dynamicPaths = [
       ...mergedProjectSlugs.map((slug) => `/portfolio/${slug}`),
       ...mergedBlogSlugs.map((slug) => `/blog/${slug}`),
+      ...categorySlugs.map((slug) => `/category/${slug}`),
+      ...tagSlugs.map((slug) => `/tag/${slug}`),
     ];
 
     const urls = [...staticPaths, ...dynamicPaths]
@@ -1513,6 +1657,50 @@ async function startServer() {
 ${urls}
 </urlset>`;
     res.type('application/xml').send(xml);
+  });
+
+  // IndexNow notification (only when indexNowKey is configured in SEO settings)
+  app.post('/api/admin/seo/indexnow', requireSessionOrFirebaseAuth, async (req: AuthedRequest, res) => {
+    if (req.authUser?.role !== 'admin') {
+      res.status(403).json({ error: 'Administrator permission required.' });
+      return;
+    }
+    const seoPayload = (cmsOverrides.configs.seo?.payload || {}) as Record<string, unknown>;
+    const key = String(seoPayload['indexNowKey'] || '').trim();
+    if (!key || !/^[a-zA-Z0-9-]{8,64}$/.test(key)) {
+      res.status(400).json({ error: 'Configure a valid IndexNow key (8–64 chars) in SEO settings first.' });
+      return;
+    }
+    const origin = String(seoPayload['canonicalBaseUrl'] || process.env['APP_URL'] || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+    const host = new URL(origin).host;
+    const rawUrls = Array.isArray((req.body as { urls?: unknown }).urls)
+      ? ((req.body as { urls: unknown[] }).urls).filter((u): u is string => typeof u === 'string' && /^https?:\/\//.test(u)).slice(0, 100)
+      : [`${origin}/sitemap.xml`, `${origin}/blog`];
+    try {
+      const ping = await fetch('https://api.indexnow.org/indexnow', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({
+          host,
+          key,
+          keyLocation: `${origin}/${key}.txt`,
+          urlList: rawUrls,
+        }),
+      });
+      res.json({ ok: ping.ok, status: ping.status, submitted: rawUrls.length });
+    } catch (err) {
+      res.status(502).json({ ok: false, error: err instanceof Error ? err.message : 'IndexNow request failed.' });
+    }
+  });
+
+  app.get('/:key.txt', (req, res, next) => {
+    const seoPayload = (cmsOverrides.configs.seo?.payload || {}) as Record<string, unknown>;
+    const configuredKey = String(seoPayload['indexNowKey'] || '').trim();
+    if (configuredKey && req.params['key'] === configuredKey) {
+      res.type('text/plain').send(configuredKey);
+      return;
+    }
+    next();
   });
 
   // --- Persistent Site Config & CMS Lists (for Session Admins & Cross-Auth Sync) ---
@@ -1558,7 +1746,13 @@ ${urls}
       payload: rawObj,
       updatedAtMs,
     };
-    persistCmsOverrides();
+    persistCmsConfig(configType, rawObj, updatedAtMs);
+    if (configType === 'seo') {
+      if (typeof rawObj['robotsTxt'] === 'string') seoCache.robotsTxt = rawObj['robotsTxt'].slice(0, 4000);
+      if (typeof rawObj['canonicalBaseUrl'] === 'string' && /^https?:\/\//.test(rawObj['canonicalBaseUrl'])) {
+        seoCache.baseUrl = rawObj['canonicalBaseUrl'].replace(/\/$/, '');
+      }
+    }
     res.json({ ok: true, configType, updatedAtMs, payload: rawObj });
   });
 
@@ -1585,7 +1779,7 @@ ${urls}
           ...rawLists.blog_posts,
           items: isAdminCaller
             ? rawLists.blog_posts.items
-            : rawLists.blog_posts.items.filter((item) => item['status'] === 'published'),
+            : rawLists.blog_posts.items.filter((item) => isPublishablePost(item)),
         }
       : undefined;
 
@@ -1620,7 +1814,7 @@ ${urls}
       items: validItems,
       updatedAtMs,
     };
-    persistCmsOverrides();
+    persistCmsList(colName, validItems, updatedAtMs);
     res.json({ ok: true, collection: colName, updatedAtMs });
   });
 
@@ -1829,7 +2023,7 @@ ${urls}
     };
     localEngagement.contacts.unshift(record);
     localEngagement.contacts = localEngagement.contacts.slice(0, 300);
-    persistLocalEngagement();
+    appDb.upsertContact({ ...record, status: 'unread' });
     res.status(201).json({ ok: true, id: record.id });
   });
 
@@ -1859,7 +2053,7 @@ ${urls}
     }
     item.status = status;
     item.updatedAt = new Date().toISOString();
-    persistLocalEngagement();
+    appDb.upsertContact({ ...item, status: status === 'replied' ? 'archived' : status });
     res.json({ ok: true });
   });
 
@@ -1868,9 +2062,9 @@ ${urls}
       res.status(403).json({ error: 'Administrator permission required.' });
       return;
     }
-    const id = req.params['id'];
+    const id = req.params['id'] || '';
     localEngagement.contacts = localEngagement.contacts.filter((c) => c.id !== id);
-    persistLocalEngagement();
+    appDb.deleteContact(id);
     res.json({ ok: true });
   });
 
@@ -1882,17 +2076,24 @@ ${urls}
     }
     const validDevice: 'desktop' | 'tablet' | 'mobile' =
       deviceType === 'mobile' || deviceType === 'tablet' ? deviceType : 'desktop';
-    localEngagement.analytics.push({
+    const ev = {
       id: `pv_${crypto.randomBytes(5).toString('hex')}`,
       path: pathUrl.slice(0, 200),
       pageTitle: String(pageTitle || '').slice(0, 160),
       deviceType: validDevice,
       createdAt: new Date().toISOString(),
-    });
-    if (localEngagement.analytics.length > 1000) {
-      localEngagement.analytics = localEngagement.analytics.slice(-1000);
+    };
+    localEngagement.analytics.push(ev);
+    if (localEngagement.analytics.length > 5000) {
+      localEngagement.analytics = localEngagement.analytics.slice(-5000);
     }
-    persistLocalEngagement();
+    appDb.insertAnalyticsEvent({
+      id: ev.id,
+      path: ev.path,
+      title: ev.pageTitle,
+      deviceType: ev.deviceType,
+      createdAt: ev.createdAt,
+    });
     res.json({ ok: true });
   });
 
@@ -1943,7 +2144,7 @@ ${urls}
     }
     item.status = status;
     item.updatedAt = new Date().toISOString();
-    persistLocalEngagement();
+    appDb.upsertComment(item);
     res.json({ ok: true });
   });
 
@@ -1952,8 +2153,9 @@ ${urls}
       res.status(403).json({ error: 'Administrator permission required.' });
       return;
     }
-    localEngagement.comments = localEngagement.comments.filter((c) => c.id !== req.params['id']);
-    persistLocalEngagement();
+    const id = req.params['id'] || '';
+    localEngagement.comments = localEngagement.comments.filter((c) => c.id !== id);
+    appDb.deleteComment(id);
     res.json({ ok: true });
   });
 
@@ -1999,9 +2201,94 @@ ${urls}
       }
       next();
     });
-    app.use(express.static(DIST_DIR, { maxAge: '7d' }));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(DIST_DIR, 'index.html'));
+    app.use(express.static(DIST_DIR, { maxAge: '7d', index: false }));
+    const escapeHtmlAttr = (s: string) =>
+      String(s || '')
+        .replace(/&/g, '&amp;')
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    app.get('*', (req, res) => {
+      const indexFile = path.join(DIST_DIR, 'index.html');
+      if (!fs.existsSync(indexFile)) {
+        res
+          .status(503)
+          .type('text/html')
+          .send('<h1>Production build missing</h1><p>Run <code>npm run build</code> before starting the server.</p>');
+        return;
+      }
+      let html = fs.readFileSync(indexFile, 'utf8');
+      const mainCfg = (cmsOverrides.configs.main?.payload || {}) as Record<string, unknown>;
+      const seoCfg = (cmsOverrides.configs.seo?.payload || {}) as Record<string, unknown>;
+      const origin = String(
+        seoCfg['canonicalBaseUrl'] || process.env['APP_URL'] || `${req.protocol}://${req.get('host')}`,
+      ).replace(/\/$/, '');
+      const cleanPath = (req.path || '/').replace(/\/+$/, '') || '/';
+      let title = String(seoCfg['defaultTitle'] || mainCfg['siteTitle'] || 'Nazmul Anam Mollah');
+      let desc = String(seoCfg['defaultDescription'] || mainCfg['siteDescription'] || '');
+      let ogImage = String(seoCfg['ogImage'] || '');
+      let jsonLd = '';
+
+      if (cleanPath.startsWith('/blog/')) {
+        const slug = cleanPath.slice('/blog/'.length);
+        const posts = cmsOverrides.lists.blog_posts?.items || [];
+        const match = posts.find((p) => p['slug'] === slug && isPublishablePost(p));
+        if (match) {
+          title = String(match['seoTitle'] || match['titleEn'] || match['title'] || title);
+          desc = String(match['seoDescription'] || match['excerptEn'] || match['excerpt'] || desc);
+          ogImage = String(match['featuredImage'] || ogImage);
+          jsonLd = JSON.stringify({
+            '@context': 'https://schema.org',
+            '@type': 'BlogPosting',
+            headline: String(match['titleEn'] || match['title'] || title),
+            description: desc,
+            image: ogImage ? (ogImage.startsWith('http') ? ogImage : `${origin}${ogImage.startsWith('/') ? '' : '/'}${ogImage}`) : undefined,
+            datePublished: String(match['publishedAt'] || ''),
+            author: { '@type': 'Person', name: String(match['authorName'] || 'Nazmul Anam Mollah') },
+            mainEntityOfPage: `${origin}/blog/${slug}`,
+          }).replace(/</g, '\\u003c');
+        }
+      } else if (cleanPath.startsWith('/category/')) {
+        const slug = cleanPath.slice('/category/'.length);
+        title = `Category: ${slug} | ${String(mainCfg['siteTitle'] || 'Nazmul Anam Mollah')}`;
+      } else if (cleanPath.startsWith('/tag/')) {
+        const slug = cleanPath.slice('/tag/'.length);
+        title = `Tag: #${slug} | ${String(mainCfg['siteTitle'] || 'Nazmul Anam Mollah')}`;
+      } else {
+        const publicPages = cmsPagesStore.getPublicPagesMap();
+        const pageMatch = Object.values(publicPages).find((p) => p.published.slug === cleanPath);
+        if (pageMatch) {
+          title = pageMatch.published.seoTitle || pageMatch.published.titleEn || title;
+          desc = pageMatch.published.seoDescription || pageMatch.published.descriptionEn || desc;
+          if (pageMatch.published.heroImageUrl) ogImage = pageMatch.published.heroImageUrl;
+        }
+      }
+
+      const gscCode = String(seoCfg['googleSiteVerification'] || '').trim();
+      const extraHead = [
+        `<link rel="canonical" href="${escapeHtmlAttr(`${origin}${cleanPath}`)}" />`,
+        gscCode ? `<meta name="google-site-verification" content="${escapeHtmlAttr(gscCode)}" />` : '',
+        jsonLd ? `<script type="application/ld+json">${jsonLd}</script>` : '',
+      ]
+        .filter(Boolean)
+        .join('\n    ');
+
+      html = html.replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtmlAttr(title)}</title>`);
+      if (desc) {
+        html = html.replace(
+          /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
+          `<meta name="description" content="${escapeHtmlAttr(desc)}" />`,
+        );
+      }
+      if (ogImage) {
+        html = html.replace(
+          /<meta\s+property="og:image"\s+content="[^"]*"\s*\/?>/i,
+          `<meta property="og:image" content="${escapeHtmlAttr(ogImage)}" />`,
+        );
+      }
+      html = html.replace('</head>', `    ${extraHead}\n  </head>`);
+      res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+      res.type('text/html').send(html);
     });
   }
 

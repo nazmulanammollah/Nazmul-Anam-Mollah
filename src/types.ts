@@ -98,6 +98,8 @@ export interface SeoConfig {
   sitemapEnabled: boolean;
   structuredDataPersonName: string;
   structuredDataJobTitle: string;
+  googleSiteVerification?: string;
+  indexNowKey?: string;
   pageOverrides: Record<string, { title: string; description: string }>;
 }
 

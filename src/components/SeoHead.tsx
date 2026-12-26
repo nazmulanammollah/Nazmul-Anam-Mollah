@@ -69,12 +69,14 @@ export const SeoHead: React.FC<SeoHeadProps> = ({
     upsertMeta('meta[name="twitter:description"]', 'name', 'twitter:description', description);
     upsertMeta('meta[name="twitter:image"]', 'name', 'twitter:image', fullImage);
 
-    if (mainConfig.googleSearchConsoleCode) {
+    const verificationCode =
+      (seoConfig.googleSiteVerification || mainConfig.googleSearchConsoleCode || '').trim();
+    if (verificationCode) {
       upsertMeta(
         'meta[name="google-site-verification"]',
         'name',
         'google-site-verification',
-        mainConfig.googleSearchConsoleCode,
+        verificationCode,
       );
     }
 

@@ -7,6 +7,7 @@ import {
   Check,
   Copy,
   Database,
+  Download,
   FileText,
   Link2,
   Wrench,
@@ -58,13 +59,16 @@ import {
   deleteMediaAsset,
   deleteProjectById,
   deleteSkillById,
+  downloadDatabaseBackup,
   fetchAllComments,
   fetchAnalyticsSummary,
   fetchContactMessages,
   fetchFirestoreUsers,
   formatAdminSaveError,
   moderateBlogComment,
+  pingIndexNow,
   resetSiteThemeToDefault,
+  restoreDatabaseBackup,
   saveBlogPost,
   saveMediaAssetRecord,
   saveProject,
@@ -308,8 +312,10 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
         .then((u) => setDirectoryUsers(u.map((item) => ({ ...item, source: 'firestore' }))))
         .catch(() => {});
     }
-    if (token && !isBrowserSessionToken(token)) {
-      fetch('/api/admin/users', { headers: { Authorization: `Bearer ${token}` } })
+    if (!token || !isBrowserSessionToken(token)) {
+      const userHeaders: Record<string, string> = {};
+      if (token) userHeaders['Authorization'] = `Bearer ${token}`;
+      fetch('/api/admin/users', { credentials: 'include', headers: userHeaders })
         .then((r) => parseApiJson<{ users?: Array<{ id: string; email: string; displayName: string; role: 'admin' | 'user'; isActive: boolean }> }>(r))
         .then((parsed) => {
           const d = parsed.ok ? parsed.data : null;
@@ -749,15 +755,14 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
         reader.readAsDataURL(file);
       });
       const token = await getAuthHeaderToken();
-      if (!token) {
-        throw new Error(t('অথেনটিকেশন টোকেন পাওয়া যায়নি।', 'Authentication token unavailable.'));
+      const uploadHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token && !isBrowserSessionToken(token)) {
+        uploadHeaders['Authorization'] = `Bearer ${token}`;
       }
       const res = await fetch('/api/media/upload', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
+        credentials: 'include',
+        headers: uploadHeaders,
         body: JSON.stringify({
           filename: file.name,
           mimeType: file.type,
@@ -812,13 +817,14 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
         try {
           const base64Data = String(reader.result || '');
           const token = await getAuthHeaderToken();
-          if (!token) throw new Error(t('অথেনটিকেশন টোকেন পাওয়া যায়নি।', 'Authentication token unavailable.'));
+          const uploadHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+          if (token && !isBrowserSessionToken(token)) {
+            uploadHeaders['Authorization'] = `Bearer ${token}`;
+          }
           const res = await fetch('/api/media/upload', {
             method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`,
-            },
+            credentials: 'include',
+            headers: uploadHeaders,
             body: JSON.stringify({
               filename: file.name,
               mimeType: file.type,
@@ -882,26 +888,37 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     setBusy(true);
     try {
       const token = await getAuthHeaderToken();
-      await saveSiteConfig('seo', seoDraft, token);
+      const verificationCode = (
+        seoDraft.googleSiteVerification ||
+        mainDraft.googleSearchConsoleCode ||
+        ''
+      ).trim();
+      const seoToSave: SeoConfig = {
+        ...seoDraft,
+        googleSiteVerification: verificationCode,
+      };
+      await saveSiteConfig('seo', seoToSave, token);
       // Preserve saved theme fields so SEO save cannot clobber active theme with stale state
       const mergedMainForSeo: SiteMainConfig = {
         ...mainConfig,
-        googleSearchConsoleCode: mainDraft.googleSearchConsoleCode,
+        googleSearchConsoleCode: verificationCode,
         googleAnalyticsId: mainDraft.googleAnalyticsId,
       };
       await saveSiteConfig('main', mergedMainForSeo, token);
-      if (token) {
+      if (!token || !isBrowserSessionToken(token)) {
+        const seoHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (token) seoHeaders['Authorization'] = `Bearer ${token}`;
         await fetch('/api/seo/sync', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
+          credentials: 'include',
+          headers: seoHeaders,
           body: JSON.stringify({
             baseUrl: seoDraft.canonicalBaseUrl,
             robotsTxt: seoDraft.robotsTxt,
             projectSlugs: projects.map((p) => p.slug),
-            blogSlugs: posts.filter((p) => p.status === 'published').map((p) => p.slug),
+            blogSlugs: posts
+              .filter((p) => p.status === 'published' || (p.status === 'scheduled' && p.scheduledFor && Date.parse(p.scheduledFor) <= Date.now()))
+              .map((p) => p.slug),
           }),
         });
       }
@@ -4336,7 +4353,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                           onClick={async () => {
                             try {
                               const token = await getAuthHeaderToken();
-                              await deleteMediaAsset(asset.id, token);
+                              await deleteMediaAsset(asset.id, token, asset.url);
                               await onDataRefresh();
                               notify(t('মিডিয়া ফাইল মুছে ফেলা হয়েছে।', 'Media asset deleted.'), 'success');
                             } catch (err) {
@@ -5273,10 +5290,12 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                   />
                   <input
                     type="text"
-                    value={mainDraft.googleSearchConsoleCode}
-                    onChange={(e) =>
-                      setMainDraft({ ...mainDraft, googleSearchConsoleCode: e.target.value })
-                    }
+                    value={seoDraft.googleSiteVerification ?? mainDraft.googleSearchConsoleCode}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setSeoDraft({ ...seoDraft, googleSiteVerification: val });
+                      setMainDraft({ ...mainDraft, googleSearchConsoleCode: val });
+                    }}
                     placeholder={t('Google Search Console ভেরিফিকেশন কোড', 'Google Search Console Verification Code')}
                     className="w-full px-3.5 py-2 rounded-xl border theme-input text-sm"
                   />
@@ -5289,6 +5308,58 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                     placeholder={t('Google Analytics মেজারমেন্ট ID (G-XXXX)', 'Google Analytics Measurement ID (G-XXXX)')}
                     className="w-full px-3.5 py-2 rounded-xl border theme-input text-sm"
                   />
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      value={seoDraft.indexNowKey || ''}
+                      onChange={(e) =>
+                        setSeoDraft({ ...seoDraft, indexNowKey: e.target.value.trim() })
+                      }
+                      placeholder={t('IndexNow কী (৮-৬৪ অক্ষর, ঐচ্ছিক)', 'IndexNow Key (8–64 chars, optional)')}
+                      className="flex-1 px-3.5 py-2 rounded-xl border theme-input text-sm"
+                    />
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        try {
+                          const token = await getAuthHeaderToken();
+                          const result = await pingIndexNow(undefined, token);
+                          notify(
+                            result.ok
+                              ? t(
+                                  `IndexNow-এ ${result.submitted}টি URL পাঠানো হয়েছে।`,
+                                  `Submitted ${result.submitted} URLs to IndexNow.`,
+                                )
+                              : t(
+                                  `IndexNow স্ট্যাটাস: HTTP ${result.status}`,
+                                  `IndexNow responded with HTTP ${result.status}.`,
+                                ),
+                            result.ok ? 'success' : 'error',
+                          );
+                        } catch (err) {
+                          notify(
+                            err instanceof Error
+                              ? err.message
+                              : t('IndexNow অনুরোধ ব্যর্থ হয়েছে।', 'IndexNow request failed.'),
+                            'error',
+                          );
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      className="px-4 py-2 rounded-xl brand-btn-secondary text-xs font-semibold shrink-0 disabled:opacity-60"
+                    >
+                      {t('IndexNow পিং', 'Ping IndexNow')}
+                    </button>
+                  </div>
+                  <p className="text-[11px] theme-text-muted leading-relaxed">
+                    {t(
+                      'পাবলিশ করলেই Google স্বয়ংক্রিয়ভাবে ইনডেক্স করে না। Search Console-এ /sitemap.xml সাবমিট করুন।',
+                      'Publishing does not automatically index on Google. Submit /sitemap.xml in Google Search Console.',
+                    )}
+                  </p>
                 </div>
 
                 <div className="rounded-2xl border theme-border theme-surface-solid p-6 space-y-4">
@@ -5387,12 +5458,12 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                                     await updateFirestoreUserStatus(u.uid, { role: nextRole });
                                   } else if (u.email) {
                                     const token = await getAuthHeaderToken();
+                                    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+                                    if (token && !isBrowserSessionToken(token)) headers['Authorization'] = `Bearer ${token}`;
                                     await fetch(`/api/admin/users/${encodeURIComponent(u.email)}`, {
                                       method: 'PATCH',
-                                      headers: {
-                                        'Content-Type': 'application/json',
-                                        Authorization: `Bearer ${token}`,
-                                      },
+                                      credentials: 'include',
+                                      headers,
                                       body: JSON.stringify({ role: nextRole }),
                                     });
                                   }
@@ -5420,12 +5491,12 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                                     await updateFirestoreUserStatus(u.uid, { isActive: nextActive });
                                   } else if (u.email) {
                                     const token = await getAuthHeaderToken();
+                                    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+                                    if (token && !isBrowserSessionToken(token)) headers['Authorization'] = `Bearer ${token}`;
                                     await fetch(`/api/admin/users/${encodeURIComponent(u.email)}`, {
                                       method: 'PATCH',
-                                      headers: {
-                                        'Content-Type': 'application/json',
-                                        Authorization: `Bearer ${token}`,
-                                      },
+                                      credentials: 'include',
+                                      headers,
                                       body: JSON.stringify({ isActive: nextActive }),
                                     });
                                   }
@@ -5811,6 +5882,89 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
               </form>
 
               <PermanentSyncPanel onDataRefresh={onDataRefresh} notify={notify} />
+
+              <div className="rounded-xl border theme-border theme-surface-solid p-5 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-sm font-semibold theme-text-primary">
+                    {t('ডাটাবেস ব্যাকআপ ও রিস্টোর', 'Database Backup & Restore')}
+                  </h2>
+                  <p className="text-xs theme-text-muted">
+                    {t(
+                      'সার্ভারের SQLite ডাটাবেস থেকে সম্পূর্ণ ব্যাকআপ ডাউনলোড করুন বা রিস্টোর করুন।',
+                      'Download a full backup of the server SQLite database or restore from a backup file.',
+                    )}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={async () => {
+                      setBusy(true);
+                      try {
+                        const token = await getAuthHeaderToken();
+                        const filename = await downloadDatabaseBackup(token);
+                        notify(
+                          t(`ব্যাকআপ ডাউনলোড হয়েছে: ${filename}`, `Backup downloaded: ${filename}`),
+                          'success',
+                        );
+                      } catch (err) {
+                        notify(
+                          err instanceof Error
+                            ? err.message
+                            : t('ব্যাকআপ ডাউনলোড করা যায়নি।', 'Failed to download backup.'),
+                          'error',
+                        );
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg brand-btn-secondary text-xs font-semibold disabled:opacity-60"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{t('ব্যাকআপ ডাউনলোড', 'Download Backup')}</span>
+                  </button>
+                  <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg brand-btn-primary text-xs font-semibold cursor-pointer">
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{t('ব্যাকআপ রিস্টোর', 'Restore Backup')}</span>
+                    <input
+                      type="file"
+                      accept=".json,application/json"
+                      className="hidden"
+                      disabled={busy}
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file) return;
+                        setBusy(true);
+                        try {
+                          const text = await file.text();
+                          const parsed = JSON.parse(text) as Record<string, unknown>;
+                          const token = await getAuthHeaderToken();
+                          const res = await restoreDatabaseBackup(parsed, token);
+                          await onDataRefresh();
+                          notify(
+                            t(
+                              `রিস্টোর সম্পন্ন: ${res.configsRestored} কনফিগ, ${res.listsRestored} লিস্ট, ${res.pagesRestored} পেজ।`,
+                              `Restored ${res.configsRestored} configs, ${res.listsRestored} lists, ${res.pagesRestored} pages.`,
+                            ),
+                            'success',
+                          );
+                        } catch (err) {
+                          notify(
+                            err instanceof Error
+                              ? err.message
+                              : t('ব্যাকআপ ফাইল রিস্টোর করা যায়নি।', 'Failed to restore backup file.'),
+                            'error',
+                          );
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                    />
+                  </label>
+                </div>
+              </div>
 
               <div className="rounded-xl border theme-border theme-surface-solid p-5 flex flex-wrap items-center justify-between gap-3">
                 <div>

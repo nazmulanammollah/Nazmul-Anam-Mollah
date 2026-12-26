@@ -140,13 +140,12 @@ export const PageCmsEditor: React.FC<PageCmsEditorProps> = ({
         reader.readAsDataURL(file);
       });
       const token = await getAuthHeaderToken();
-      if (!token) throw new Error('Authentication token unavailable.');
+      const uploadHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (token) uploadHeaders['Authorization'] = `Bearer ${token}`;
       const res = await fetch('/api/media/upload', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
+        credentials: 'include',
+        headers: uploadHeaders,
         body: JSON.stringify({
           filename: file.name,
           mimeType: file.type,
@@ -185,7 +184,6 @@ export const PageCmsEditor: React.FC<PageCmsEditorProps> = ({
       setLoading(true);
       try {
         const token = await getAuthHeaderToken();
-        if (!token) throw new Error('Administrator sign-in required.');
         const list = await fetchAdminCmsPages(token);
         setPages(list);
         const targetId = preserveId || selectedId;
@@ -248,7 +246,6 @@ export const PageCmsEditor: React.FC<PageCmsEditorProps> = ({
     setBusy(true);
     try {
       const token = await getAuthHeaderToken();
-      if (!token) throw new Error('Session expired.');
       const updated = await saveCmsPageDraft(selectedRecord.id, draft, token);
       replaceRecordInList(updated);
       notify(
@@ -270,7 +267,6 @@ export const PageCmsEditor: React.FC<PageCmsEditorProps> = ({
     setBusy(true);
     try {
       const token = await getAuthHeaderToken();
-      if (!token) throw new Error('Session expired.');
       const updated = await publishCmsPage(
         selectedRecord.id,
         draft,
@@ -305,7 +301,6 @@ export const PageCmsEditor: React.FC<PageCmsEditorProps> = ({
     setBusy(true);
     try {
       const token = await getAuthHeaderToken();
-      if (!token) return;
       const updated = await saveCmsPageDraft(selectedRecord.id, reverted, token);
       replaceRecordInList(updated);
       notify(t('ড্রাফট লাইভ ভার্সনে ফিরিয়ে আনা হয়েছে।', 'Draft reset to current published version.'), 'success');
@@ -321,7 +316,6 @@ export const PageCmsEditor: React.FC<PageCmsEditorProps> = ({
     setBusy(true);
     try {
       const token = await getAuthHeaderToken();
-      if (!token) throw new Error('Session expired.');
       const created = await createCmsCustomPage(
         {
           titleEn: newTitleEn,
@@ -356,7 +350,6 @@ export const PageCmsEditor: React.FC<PageCmsEditorProps> = ({
     setBusy(true);
     try {
       const token = await getAuthHeaderToken();
-      if (!token) throw new Error('Session expired.');
       await deleteCmsCustomPage(selectedRecord.id, token);
       const remaining = pages.filter((p) => p.id !== selectedRecord.id);
       setPages(remaining);
@@ -382,7 +375,6 @@ export const PageCmsEditor: React.FC<PageCmsEditorProps> = ({
     setBusy(true);
     try {
       const token = await getAuthHeaderToken();
-      if (!token) throw new Error('Session expired.');
       const updated = await restoreCmsPageVersion(
         selectedRecord.id,
         confirmRestore.versionId,
