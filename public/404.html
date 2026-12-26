@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Redirecting…</title>
+    <script>
+      (function () {
+        var loc = window.location;
+        var host = (loc.hostname || '').toLowerCase();
+        var segments = loc.pathname.split('/').filter(Boolean);
+        var isGhProject = host.endsWith('.github.io') && segments.length > 0;
+        var knownRoots = {
+          biography: true,
+          portfolio: true,
+          skills: true,
+          videos: true,
+          store: true,
+          blog: true,
+          contact: true,
+          about: true,
+          services: true,
+          projects: true,
+          'blog-posts': true,
+          faq: true,
+          'privacy-policy': true,
+          terms: true,
+          admin: true,
+          adminnazmul: true,
+        };
+        if (isGhProject && !knownRoots[segments[0].toLowerCase()]) {
+          var base = '/' + segments[0];
+          var rest = '/' + segments.slice(1).join('/');
+          var target = base + '/#' + (rest === '/' ? '/' : rest) + loc.search + loc.hash;
+          loc.replace(target);
+        } else {
+          loc.replace('/#' + loc.pathname + loc.search + loc.hash);
+        }
+      })();
+    </script>
+  </head>
+  <body></body>
+</html>

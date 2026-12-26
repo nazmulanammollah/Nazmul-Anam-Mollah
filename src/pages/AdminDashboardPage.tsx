@@ -52,7 +52,6 @@ import {
 import { formatSeoVideoTitle } from '../lib/seoVideo';
 import { extractYouTubeId } from './VideosPage';
 import {
-  buildExportableSiteSnapshot,
   deleteBlogComment,
   deleteBlogPostById,
   deleteContactMessage,
@@ -154,7 +153,6 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     changePassword,
     loginWithPassword,
     claimInitialAdmin,
-    isCloudConnected,
   } = useAuth();
   const {
     theme: liveTheme,
@@ -249,24 +247,6 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   const [localAuthError, setLocalAuthError] = useState('');
   const [localAuthBusy, setLocalAuthBusy] = useState(false);
 
-  // Admin Security & System Configuration status
-  const [securityStatus, setSecurityStatus] = useState<{
-    adminInitialized: boolean;
-    adminSetupCompleted: boolean;
-    setupLocked: boolean;
-    accountCreatedAt: string | null;
-    adminIdentifier?: string;
-    adminUsername?: string;
-    hashAlgorithm?: string;
-    authSource?: string;
-    appearance?: {
-      mode: 'light' | 'dark';
-      accent: string;
-      animationEnabled: boolean;
-      animationIntensity: string;
-    };
-  } | null>(null);
-
   useEffect(() => {
     if (!user || user.role !== 'admin') {
       let active = true;
@@ -329,35 +309,6 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
         .catch(() => {});
     }
     if (token && !isBrowserSessionToken(token)) {
-      fetch('/api/admin/security-status', {
-        cache: 'no-store',
-        headers: { Authorization: `Bearer ${token}` },
-      })
-        .then((r) =>
-          parseApiJson<{
-            adminInitialized: boolean;
-            adminSetupCompleted: boolean;
-            setupLocked: boolean;
-            accountCreatedAt: string | null;
-            adminIdentifier?: string;
-            adminUsername?: string;
-            hashAlgorithm?: string;
-            authSource?: string;
-            appearance?: {
-              mode: 'light' | 'dark';
-              accent: string;
-              animationEnabled: boolean;
-              animationIntensity: string;
-            };
-          }>(r),
-        )
-        .then((parsed) => {
-          if (parsed.ok && parsed.data) {
-            setSecurityStatus(parsed.data);
-          }
-        })
-        .catch(() => {});
-
       fetch('/api/admin/users', { headers: { Authorization: `Bearer ${token}` } })
         .then((r) => parseApiJson<{ users?: Array<{ id: string; email: string; displayName: string; role: 'admin' | 'user'; isActive: boolean }> }>(r))
         .then((parsed) => {
@@ -1262,18 +1213,18 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   };
 
   const sidebarItems: Array<{ id: AdminModule; label: string; icon: React.ReactNode }> = [
-    { id: 'overview', label: t('সংক্ষিপ্ত বিবরণ', 'Overview'), icon: <LayoutDashboard className="w-4 h-4" /> },
-    { id: 'pages', label: t('ওয়েবসাইট পেজ ও CMS', 'Website Pages CMS'), icon: <Layers className="w-4 h-4" /> },
-    { id: 'website', label: t('ওয়েবসাইট ও বায়োগ্রাফি', 'Website & Bio'), icon: <Globe className="w-4 h-4" /> },
+    { id: 'overview', label: t('ওভারভিউ', 'Overview'), icon: <LayoutDashboard className="w-4 h-4" /> },
+    { id: 'pages', label: t('পেজসমূহ', 'Pages'), icon: <Layers className="w-4 h-4" /> },
+    { id: 'website', label: t('প্রোফাইল ও বায়ো', 'Website & Bio'), icon: <Globe className="w-4 h-4" /> },
     { id: 'portfolio', label: t('পোর্টফোলিও', 'Portfolio'), icon: <Briefcase className="w-4 h-4" /> },
-    { id: 'blog', label: t('ব্লগ ও মন্তব্য', 'Blog & Comments'), icon: <FileText className="w-4 h-4" /> },
-    { id: 'media', label: t('মিডিয়া লাইব্রেরি', 'Media Library'), icon: <ImageIcon className="w-4 h-4" /> },
-    { id: 'videos_store', label: t('ভিডিও ও স্টোর', 'Videos & Stores'), icon: <Youtube className="w-4 h-4" /> },
-    { id: 'products', label: t('প্রোডাক্ট লিস্ট', 'Product List'), icon: <Package className="w-4 h-4" /> },
-    { id: 'contacts', label: t('বার্তাসমূহ', 'Messages'), icon: <Mail className="w-4 h-4" /> },
-    { id: 'seo', label: t('SEO ও সাইটম্যাপ', 'SEO & Sitemap'), icon: <Search className="w-4 h-4" /> },
-    { id: 'users', label: t('ব্যবহারকারী ও রোল', 'Users & Roles'), icon: <Users className="w-4 h-4" /> },
-    { id: 'theme', label: t('থিম ও কালার স্টুডিও', 'Theme & Colors'), icon: <Palette className="w-4 h-4" /> },
+    { id: 'blog', label: t('ব্লগ', 'Blog'), icon: <FileText className="w-4 h-4" /> },
+    { id: 'media', label: t('মিডিয়া', 'Media'), icon: <ImageIcon className="w-4 h-4" /> },
+    { id: 'videos_store', label: t('ভিডিও ও স্টোর', 'Videos & Store'), icon: <Youtube className="w-4 h-4" /> },
+    { id: 'products', label: t('প্রোডাক্ট', 'Products'), icon: <Package className="w-4 h-4" /> },
+    { id: 'contacts', label: t('বার্তা', 'Messages'), icon: <Mail className="w-4 h-4" /> },
+    { id: 'seo', label: 'SEO', icon: <Search className="w-4 h-4" /> },
+    { id: 'users', label: t('ব্যবহারকারী', 'Users'), icon: <Users className="w-4 h-4" /> },
+    { id: 'theme', label: t('থিম', 'Theme'), icon: <Palette className="w-4 h-4" /> },
     { id: 'settings', label: t('সেটিংস', 'Settings'), icon: <Settings className="w-4 h-4" /> },
   ];
 
@@ -1300,128 +1251,6 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
     });
   };
 
-  const renderSecurityStatusPanel = () => {
-    const isInitialized = securityStatus
-      ? securityStatus.adminInitialized
-      : user.role === 'admin';
-    const isSetupCompleted = securityStatus
-      ? securityStatus.adminSetupCompleted
-      : user.authSource === 'session'
-        ? true
-        : true;
-    const isSetupLocked = securityStatus ? securityStatus.setupLocked : true;
-    const createdDisplay = securityStatus?.accountCreatedAt
-      ? new Date(securityStatus.accountCreatedAt).toLocaleString(
-          lang === 'bn' ? 'bn-BD' : 'en-US',
-          { dateStyle: 'medium', timeStyle: 'short' },
-        )
-      : t('সংরক্ষিত', 'Recorded on server');
-    const appearancePresetMeta =
-      THEME_ACCENTS.find((item) => item.id === liveAccent) || THEME_ACCENTS[0];
-
-    return (
-      <div className="rounded-2xl border theme-border theme-surface-solid p-6 space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-start gap-2.5">
-            <ShieldCheck className="w-5 h-5 brand-text-accent mt-0.5 shrink-0" />
-            <div>
-              <h2 className="font-display text-base font-bold theme-text-primary">
-                {t(
-                  'অ্যাডমিন নিরাপত্তা ও সিস্টেম কনফিগারেশন',
-                  'Admin Security & System Configuration',
-                )}
-              </h2>
-              <p className="text-xs theme-text-muted mt-0.5">
-                {t(
-                  'এককালীন অ্যাডমিন সেটআপ স্থায়ীভাবে লক করা আছে এবং শুধুমাত্র পঠনযোগ্য অবস্থায় প্রদর্শিত হচ্ছে।',
-                  'One-time admin initialization status, setup lock state, and persisted appearance defaults (read-only).',
-                )}
-              </p>
-            </div>
-          </div>
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-xs font-semibold text-emerald-600 dark:text-emerald-400">
-            <Lock className="w-3.5 h-3.5" />
-            <span>
-              {isSetupLocked
-                ? t('সেটআপ লক সক্রিয়', 'Setup Lock Active')
-                : t('লক নিষ্ক্রিয়', 'Lock Inactive')}
-            </span>
-          </span>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-          <div className="rounded-xl border theme-border theme-surface-muted p-3.5 space-y-1">
-            <p className="text-[11px] font-semibold theme-text-muted">
-              {t('অ্যাডমিন অ্যাকাউন্ট ইনিসিয়ালাইজড', 'Admin Account Initialized')}
-            </p>
-            <p className="text-sm font-bold theme-text-primary">
-              {isInitialized ? t('হ্যাঁ (সক্রিয়)', 'Yes') : t('না', 'No')}
-            </p>
-          </div>
-
-          <div className="rounded-xl border theme-border theme-surface-muted p-3.5 space-y-1">
-            <p className="text-[11px] font-semibold theme-text-muted">
-              {t('প্রাথমিক সেটআপ সম্পন্ন', 'Initial Setup Completed')}
-            </p>
-            <p className="text-sm font-bold theme-text-primary">
-              {isSetupCompleted ? t('হ্যাঁ (স্থায়ী)', 'Yes') : t('না', 'No')}
-            </p>
-          </div>
-
-          <div className="rounded-xl border theme-border theme-surface-muted p-3.5 space-y-1">
-            <p className="text-[11px] font-semibold theme-text-muted">
-              {t('সেটআপ লক স্ট্যাটাস', 'Setup Lock Status')}
-            </p>
-            <p className="text-sm font-bold text-emerald-600 dark:text-emerald-400">
-              {isSetupLocked ? t('সক্রিয় (স্থায়ীভাবে সুরক্ষিত)', 'Active') : t('নিষ্ক্রিয়', 'Inactive')}
-            </p>
-          </div>
-
-          <div className="rounded-xl border theme-border theme-surface-muted p-3.5 space-y-1">
-            <p className="text-[11px] font-semibold theme-text-muted">
-              {t('অ্যাকাউন্ট তৈরির তারিখ', 'Account Creation Date')}
-            </p>
-            <p className="text-sm font-semibold theme-text-primary font-mono-tabular">
-              {createdDisplay}
-            </p>
-          </div>
-
-          <div className="rounded-xl border theme-border theme-surface-muted p-3.5 space-y-1">
-            <p className="text-[11px] font-semibold theme-text-muted">
-              {t('পাসওয়ার্ড সুরক্ষা ও অ্যাকাউন্ট', 'Credential Protection')}
-            </p>
-            <p className="text-sm font-semibold theme-text-primary truncate">
-              {securityStatus?.adminIdentifier || user.email}
-            </p>
-            <p className="text-[11px] theme-text-muted uppercase tracking-wider font-mono-tabular">
-              {securityStatus?.hashAlgorithm === 'bcrypt'
-                ? 'bcrypt (Cost 12)'
-                : securityStatus?.hashAlgorithm === 'scrypt'
-                  ? 'scrypt (Legacy Verified)'
-                  : user.authSource}
-            </p>
-          </div>
-
-          <div className="rounded-xl border theme-border theme-surface-muted p-3.5 space-y-1">
-            <p className="text-[11px] font-semibold theme-text-muted">
-              {t('বর্তমান অ্যাপিয়ারেন্স কনফিগারেশন', 'Current Appearance Configuration')}
-            </p>
-            <p className="text-sm font-bold theme-text-primary">
-              {liveTheme === 'dark' ? t('ডার্ক মোড', 'Dark Mode') : t('লাইট মোড', 'Light Mode')} ·{' '}
-              {lang === 'bn' ? appearancePresetMeta.labelBn : appearancePresetMeta.label}
-            </p>
-            <p className="text-[11px] theme-text-muted">
-              {t('সাইট ডিফল্ট:', 'Site default:')}{' '}
-              {activeSavedMode === 'dark' ? t('ডার্ক', 'Dark') : t('লাইট', 'Light')} ·{' '}
-              {mainDraft.themeAnimationEnabled !== false
-                ? t('অ্যানিমেশন চালু', 'Animations On')
-                : t('অ্যানিমেশন বন্ধ', 'Animations Off')}
-            </p>
-          </div>
-        </div>
-      </div>
-    );
-  };
 
   const renderThemeStudioBox = () => {
     const activeThemeMeta = THEME_ACCENTS.find((item) => item.id === liveAccent) || THEME_ACCENTS[0];
@@ -1956,94 +1785,100 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
   };
 
   return (
-    <div className="max-w-[1440px] mx-auto px-6 py-8">
-      <div className="flex flex-col lg:flex-row gap-8">
-        {/* Admin Sidebar */}
-        <aside className="lg:w-64 shrink-0 space-y-4">
-          <div className="rounded-2xl border theme-border theme-surface-solid p-5 space-y-5">
-            <div>
-              <p className="text-xs font-semibold brand-text-accent">
-                {t('অ্যাডমিন স্টুডিও', 'Admin Studio')}
-              </p>
-              <p className="font-display text-base font-bold theme-text-primary truncate mt-0.5">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-6">
+      <div className="flex flex-col lg:flex-row gap-6">
+        {/* Mobile Horizontal Navigation */}
+        <div className="lg:hidden -mx-4 px-4 overflow-x-auto pb-1">
+          <nav
+            aria-label={t('অ্যাডমিন মেনু', 'Admin navigation')}
+            className="flex items-center gap-1.5 min-w-max"
+          >
+            {sidebarItems.map((item) => {
+              const badgeCount =
+                item.id === 'contacts'
+                  ? messages.filter((m) => m.status === 'unread').length
+                  : item.id === 'blog'
+                    ? comments.filter((c) => c.status === 'pending').length
+                    : 0;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setModule(item.id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
+                    module === item.id
+                      ? 'brand-btn-primary'
+                      : 'theme-surface-solid border theme-border theme-text-secondary hover:bg-[var(--brand-surface-muted)]'
+                  }`}
+                >
+                  {item.icon}
+                  <span>{item.label}</span>
+                  {badgeCount > 0 && (
+                    <span className="font-mono-tabular text-[10px] font-bold px-1.5 py-0.5 rounded bg-black/15">
+                      {badgeCount}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        {/* Simple Desktop Sidebar */}
+        <aside className="hidden lg:block w-56 shrink-0">
+          <div className="sticky top-20 rounded-xl border theme-border theme-surface-solid p-3.5 space-y-4">
+            <div className="px-2 pt-1">
+              <p className="font-display text-sm font-bold theme-text-primary truncate">
                 {user.displayName}
               </p>
               <p className="text-xs theme-text-muted truncate">{user.email}</p>
             </div>
 
-            <nav className="space-y-4">
-              {[
-                {
-                  heading: t('ওয়ার্কস্পেস', 'Workspace'),
-                  ids: ['overview', 'pages', 'theme'] as AdminModule[],
-                },
-                {
-                  heading: t('কনটেন্ট ও ব্র্যান্ড', 'Content & Brand'),
-                  ids: ['website', 'portfolio', 'blog', 'media', 'videos_store', 'products'] as AdminModule[],
-                },
-                {
-                  heading: t('গ্রোথ ও সিস্টেম', 'Growth & System'),
-                  ids: ['contacts', 'seo', 'users', 'settings'] as AdminModule[],
-                },
-              ].map((group) => (
-                <div key={group.heading} className="space-y-1">
-                  <p className="px-3 text-[10px] font-bold uppercase tracking-[0.14em] theme-text-muted">
-                    {group.heading}
-                  </p>
-                  {group.ids
-                    .map((id) => sidebarItems.find((s) => s.id === id))
-                    .filter((item): item is NonNullable<typeof item> => Boolean(item))
-                    .map((item) => {
-                      const badgeCount =
-                        item.id === 'contacts'
-                          ? messages.filter((m) => m.status === 'unread').length
-                          : item.id === 'blog'
-                            ? comments.filter((c) => c.status === 'pending').length
-                            : item.id === 'products'
-                              ? ecommerceDraft.products.length
-                              : 0;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => setModule(item.id)}
-                          className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-xs font-semibold transition-colors ${
-                            module === item.id
-                              ? 'brand-btn-primary'
-                              : 'theme-text-secondary hover:bg-[var(--brand-surface-muted)]'
-                          }`}
-                        >
-                          <span className="flex items-center gap-2.5 min-w-0">
-                            {item.icon}
-                            <span className="truncate">{item.label}</span>
-                          </span>
-                          {badgeCount > 0 && (
-                            <span
-                              className={`font-mono-tabular text-[11px] font-bold px-1.5 py-0.5 rounded-md ${
-                                module === item.id
-                                  ? 'bg-white/20 text-current'
-                                  : 'brand-bg-soft'
-                              }`}
-                            >
-                              {badgeCount}
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                </div>
-              ))}
+            <nav aria-label={t('অ্যাডমিন মেনু', 'Admin navigation')} className="space-y-0.5">
+              {sidebarItems.map((item) => {
+                const badgeCount =
+                  item.id === 'contacts'
+                    ? messages.filter((m) => m.status === 'unread').length
+                    : item.id === 'blog'
+                      ? comments.filter((c) => c.status === 'pending').length
+                      : 0;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setModule(item.id)}
+                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-xs font-medium transition-colors ${
+                      module === item.id
+                        ? 'brand-btn-primary'
+                        : 'theme-text-secondary hover:bg-[var(--brand-surface-muted)]'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      {item.icon}
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {badgeCount > 0 && (
+                      <span
+                        className={`font-mono-tabular text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                          module === item.id ? 'bg-white/20 text-current' : 'brand-bg-soft'
+                        }`}
+                      >
+                        {badgeCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </nav>
 
-            <div className="pt-3 border-t theme-border space-y-2">
+            <div className="pt-3 border-t theme-border space-y-1.5">
               <button
                 type="button"
-                onClick={handleSeedDatabase}
-                disabled={busy}
-                className="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl border border-[var(--brand-border-strong)] brand-text-accent text-xs font-semibold hover:bg-[var(--brand-accent-soft)]"
+                onClick={() => onNavigate('/')}
+                className="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg theme-text-secondary hover:bg-[var(--brand-surface-muted)] text-xs font-medium"
               >
-                <Database className="w-3.5 h-3.5" />
-                <span>{t('সিড ডেটা সিংক', 'Sync Seed Data')}</span>
+                <Globe className="w-3.5 h-3.5" />
+                <span>{t('ওয়েবসাইট দেখুন', 'View Site')}</span>
               </button>
               <button
                 type="button"
@@ -2051,7 +1886,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                   await logout();
                   onNavigate('/');
                 }}
-                className="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl brand-btn-secondary text-xs font-semibold"
+                className="w-full flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg brand-btn-secondary text-xs font-semibold"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span>{t('সাইন আউট', 'Sign Out')}</span>
@@ -2065,9 +1900,9 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
           {bannerState && (
             <div
               role="status"
-              className={`rounded-xl border px-4 py-3 text-xs font-semibold flex items-center gap-2 ${
+              className={`rounded-lg border px-4 py-2.5 text-xs font-medium flex items-center gap-2 ${
                 bannerState.type === 'error'
-                  ? 'border-rose-500/40 bg-rose-500/12 theme-text-primary'
+                  ? 'border-rose-500/40 bg-rose-500/10 theme-text-primary'
                   : 'border-[var(--brand-accent)] bg-[var(--brand-accent-soft)] theme-text-primary'
               }`}
             >
@@ -2080,233 +1915,178 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
             </div>
           )}
 
-          {!isCloudConnected && !securityStatus?.adminInitialized && module !== 'settings' && (
-            <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-              <p className="theme-text-primary leading-relaxed">
-                {t(
-                  'সব ভিজিটরের জন্য স্থায়ী পরিবর্তন সেভ করতে ক্লাউড সিংক যুক্ত করুন অথবা site-data.json ডাউনলোড করে হোস্টে আপলোড করুন।',
-                  'To make edits permanent for every visitor on static hosting, connect Cloud Sync or export site-data.json.',
-                )}
-              </p>
-              <div className="flex flex-wrap gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={async () => {
-                    try {
-                      const token = await getAuthHeaderToken();
-                      const snapshot = await buildExportableSiteSnapshot(token);
-                      const blob = new Blob([JSON.stringify(snapshot, null, 2)], {
-                        type: 'application/json',
-                      });
-                      const url = URL.createObjectURL(blob);
-                      const a = document.createElement('a');
-                      a.href = url;
-                      a.download = 'site-data.json';
-                      document.body.appendChild(a);
-                      a.click();
-                      a.remove();
-                      URL.revokeObjectURL(url);
-                      notify(
-                        t(
-                          'site-data.json ডাউনলোড হয়েছে। এটি আপনার হোস্টে index.html এর পাশে আপলোড করুন।',
-                          'site-data.json downloaded. Upload it next to index.html on your host.',
-                        ),
-                        'success',
-                      );
-                    } catch (err) {
-                      notify(formatAdminSaveError(err, 'Export failed.'), 'error');
-                    }
-                  }}
-                  className="px-3 py-1.5 rounded-lg brand-btn-primary text-[11px] font-semibold"
-                >
-                  {t('site-data.json ডাউনলোড', 'Export site-data.json')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setModule('settings')}
-                  className="px-3 py-1.5 rounded-lg brand-btn-secondary text-[11px] font-semibold"
-                >
-                  {t('স্থায়ী সিংক সেটিংস', 'Sync Settings')}
-                </button>
-              </div>
-            </div>
-          )}
-
           {/* 1. OVERVIEW */}
           {module === 'overview' && (
             <div className="space-y-6">
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <h1 className="font-display text-2xl font-bold theme-text-primary">
-                  {t('ড্যাশবোর্ড সংক্ষিপ্ত বিবরণ', 'Dashboard Overview')}
+              <div className="flex items-center justify-between gap-4">
+                <h1 className="font-display text-xl font-bold theme-text-primary">
+                  {t('ড্যাশবোর্ড', 'Dashboard')}
                 </h1>
-                <button
-                  type="button"
-                  onClick={loadAdminExtras}
-                  className="px-4 py-2 rounded-xl brand-btn-secondary text-xs font-semibold"
-                >
-                  {t('তথ্য রিফ্রেশ করুন', 'Refresh Metrics')}
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={loadAdminExtras}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg brand-btn-secondary text-xs font-medium"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>{t('রিফ্রেশ', 'Refresh')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await logout();
+                      onNavigate('/');
+                    }}
+                    className="lg:hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border theme-border theme-text-secondary text-xs font-medium"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>{t('সাইন আউট', 'Sign Out')}</span>
+                  </button>
+                </div>
               </div>
 
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
                 {[
-                  { label: t('মোট পেজ ভিউ', 'Tracked Page Views'), value: analytics.totalViews },
-                  { label: t('পোর্টফোলিও প্রজেক্ট', 'Portfolio Projects'), value: projects.length },
+                  { label: t('পেজ ভিউ', 'Page Views'), value: analytics.totalViews },
+                  { label: t('প্রজেক্ট', 'Projects'), value: projects.length },
                   {
-                    label: t('প্রকাশিত নিউজ ও ব্লগ', 'Published Articles'),
+                    label: t('প্রকাশিত ব্লগ', 'Articles'),
                     value: posts.filter((p) => p.status === 'published').length,
                   },
-                  { label: t('যোগাযোগ বার্তা', 'Contact Messages'), value: messages.length },
+                  { label: t('বার্তা', 'Messages'), value: messages.length },
                 ].map((kpi) => (
                   <div
                     key={kpi.label}
-                    className="rounded-2xl border theme-border theme-surface-solid p-5"
+                    className="rounded-xl border theme-border theme-surface-solid p-4"
                   >
                     <p className="text-xs theme-text-muted">{kpi.label}</p>
-                    <p className="font-mono-tabular text-3xl font-bold theme-text-primary mt-1">
+                    <p className="font-mono-tabular text-2xl font-bold theme-text-primary mt-1">
                       {kpi.value}
                     </p>
                   </div>
                 ))}
               </div>
 
-              {/* Quick Actions Hub */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+              {/* Simple Quick Links */}
+              <div className="flex flex-wrap gap-2">
                 {[
-                  {
-                    title: t('পেজ ডিজাইনার (CMS)', 'Design Any Page'),
-                    desc: t('হোম, সার্ভিস ও কাস্টম পেজ সাজান', 'Edit layouts, banners & sections'),
-                    icon: <Layers className="w-5 h-5" />,
-                    target: 'pages' as AdminModule,
-                  },
-                  {
-                    title: t('আইটি নিউজ ও ব্লগ পোস্ট', 'Post IT News & Blog'),
-                    desc: t('ছবি ও হাইপারলিংকসহ নতুন লেখা', 'Upload images & add hyperlinks'),
-                    icon: <FileText className="w-5 h-5" />,
-                    target: 'blog' as AdminModule,
-                  },
-                  {
-                    title: t('সার্ভিস ও ক্লায়েন্ট এডিটর', 'Services & Clients'),
-                    desc: t('ঘূর্ণায়মান সেবা ও ক্লায়েন্ট ছবি', 'Manage services & testimonials'),
-                    icon: <Wrench className="w-5 h-5" />,
-                    target: 'website' as AdminModule,
-                  },
-                  {
-                    title: t('থিম ও কালার স্টুডিও', 'Theme & Colors'),
-                    desc: t('লাইট/ডার্ক ও ব্র্যান্ড কালার', 'Control global site appearance'),
-                    icon: <Palette className="w-5 h-5" />,
-                    target: 'theme' as AdminModule,
-                  },
-                ].map((action) => (
+                  { label: t('পেজ এডিট', 'Edit Pages'), target: 'pages' as AdminModule, icon: <Layers className="w-3.5 h-3.5" /> },
+                  { label: t('নতুন ব্লগ', 'Manage Blog'), target: 'blog' as AdminModule, icon: <FileText className="w-3.5 h-3.5" /> },
+                  { label: t('পোর্টফোলিও', 'Portfolio'), target: 'portfolio' as AdminModule, icon: <Briefcase className="w-3.5 h-3.5" /> },
+                  { label: t('থিম', 'Theme'), target: 'theme' as AdminModule, icon: <Palette className="w-3.5 h-3.5" /> },
+                  { label: t('সেটিংস', 'Settings'), target: 'settings' as AdminModule, icon: <Settings className="w-3.5 h-3.5" /> },
+                ].map((link) => (
                   <button
-                    key={action.target}
+                    key={link.target}
                     type="button"
-                    onClick={() => setModule(action.target)}
-                    className="text-left rounded-2xl border theme-border theme-surface-solid p-5 hover:border-[var(--brand-accent)] transition-colors space-y-2.5 group"
+                    onClick={() => setModule(link.target)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border theme-border theme-surface-solid text-xs font-medium theme-text-primary hover:border-[var(--brand-accent)] transition-colors"
                   >
-                    <div className="w-10 h-10 rounded-xl brand-bg-soft flex items-center justify-center">
-                      {action.icon}
-                    </div>
-                    <div>
-                      <p className="font-display text-sm font-bold theme-text-primary group-hover:text-[var(--brand-accent-text)] transition-colors">
-                        {action.title}
-                      </p>
-                      <p className="text-xs theme-text-muted mt-0.5">{action.desc}</p>
-                    </div>
+                    {link.icon}
+                    <span>{link.label}</span>
                   </button>
                 ))}
               </div>
 
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                <div className="rounded-2xl border theme-border theme-surface-solid p-6 space-y-4">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                <div className="rounded-xl border theme-border theme-surface-solid p-5 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="font-display text-sm font-semibold theme-text-primary">
+                      {t('সাম্প্রতিক বার্তা', 'Recent Messages')}
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => setModule('contacts')}
+                      className="text-xs font-medium brand-text-accent hover:underline"
+                    >
+                      {t('সব দেখুন', 'View all')}
+                    </button>
+                  </div>
+                  <div className="flex items-center gap-4 text-xs theme-text-muted pb-2 border-b theme-border">
+                    <span>
+                      {t('অপঠিত:', 'Unread:')}{' '}
+                      <strong className="font-mono-tabular theme-text-primary">
+                        {messages.filter((m) => m.status === 'unread').length}
+                      </strong>
+                    </span>
+                    <span>
+                      {t('অপেক্ষমাণ মন্তব্য:', 'Pending comments:')}{' '}
+                      <strong className="font-mono-tabular theme-text-primary">
+                        {comments.filter((c) => c.status === 'pending').length}
+                      </strong>
+                    </span>
+                  </div>
+                  {messages.length === 0 ? (
+                    <p className="text-xs theme-text-muted py-3">
+                      {t('এখনো কোনো বার্তা আসেনি।', 'No messages yet.')}
+                    </p>
+                  ) : (
+                    <div className="divide-y theme-border">
+                      {messages.slice(0, 5).map((m) => (
+                        <div key={m.id} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                          <div className="min-w-0">
+                            <p className="font-medium theme-text-primary truncate">{m.subject}</p>
+                            <p className="theme-text-muted truncate">{m.name} · {m.email}</p>
+                          </div>
+                          <span className="brand-text-accent font-medium capitalize shrink-0">
+                            {m.status}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="rounded-xl border theme-border theme-surface-solid p-5 space-y-3">
                   <div className="flex items-center gap-2">
                     <BarChart3 className="w-4 h-4 brand-text-accent" />
-                    <h2 className="font-display text-base font-bold theme-text-primary">
-                      {t('ডিভাইস অনুযায়ী ভিজিটর ও জনপ্রিয় পেজ', 'Visitor Traffic by Device & Top Routes')}
+                    <h2 className="font-display text-sm font-semibold theme-text-primary">
+                      {t('জনপ্রিয় পেজ', 'Top Pages')}
                     </h2>
                   </div>
-                  <div className="grid grid-cols-3 gap-3 text-center">
-                    {(['desktop', 'tablet', 'mobile'] as const).map((dev) => (
-                      <div
-                        key={dev}
-                        className="rounded-xl border theme-border theme-surface-muted p-3"
-                      >
-                        <p className="text-xs theme-text-muted capitalize">
-                          {dev === 'desktop'
-                            ? t('ডেস্কটপ', 'desktop')
-                            : dev === 'tablet'
-                              ? t('ট্যাবলেট', 'tablet')
-                              : t('মোবাইল', 'mobile')}
-                        </p>
-                        <p className="font-mono-tabular text-lg font-bold theme-text-primary">
-                          {analytics.byDevice[dev] || 0}
-                        </p>
-                      </div>
-                    ))}
+                  <div className="flex items-center gap-4 text-xs theme-text-muted pb-2 border-b theme-border">
+                    <span>
+                      {t('ডেস্কটপ:', 'Desktop:')}{' '}
+                      <strong className="font-mono-tabular theme-text-primary">
+                        {analytics.byDevice.desktop || 0}
+                      </strong>
+                    </span>
+                    <span>
+                      {t('মোবাইল:', 'Mobile:')}{' '}
+                      <strong className="font-mono-tabular theme-text-primary">
+                        {analytics.byDevice.mobile || 0}
+                      </strong>
+                    </span>
+                    <span>
+                      {t('ট্যাবলেট:', 'Tablet:')}{' '}
+                      <strong className="font-mono-tabular theme-text-primary">
+                        {analytics.byDevice.tablet || 0}
+                      </strong>
+                    </span>
                   </div>
-                  <div className="space-y-2 pt-2">
-                    {analytics.topPaths.length === 0 ? (
-                      <p className="text-xs theme-text-muted">
-                        {t('এখনো কোনো ভিজিটর তথ্য সংরক্ষিত হয়নি।', 'No visitor telemetry recorded yet.')}
-                      </p>
-                    ) : (
-                      analytics.topPaths.map((tp) => (
+                  {analytics.topPaths.length === 0 ? (
+                    <p className="text-xs theme-text-muted py-3">
+                      {t('এখনো কোনো ভিজিটর তথ্য নেই।', 'No page views recorded yet.')}
+                    </p>
+                  ) : (
+                    <div className="divide-y theme-border">
+                      {analytics.topPaths.slice(0, 6).map((tp) => (
                         <div
                           key={tp.path}
-                          className="flex items-center justify-between text-xs py-1.5 border-b theme-border"
+                          className="flex items-center justify-between text-xs py-2"
                         >
-                          <span className="font-mono-tabular theme-text-secondary">
+                          <span className="font-mono-tabular theme-text-secondary truncate">
                             {tp.path}
                           </span>
-                          <span className="font-mono-tabular font-semibold brand-text-accent">
-                            {tp.count} {t('ভিউ', 'views')}
+                          <span className="font-mono-tabular font-semibold brand-text-accent shrink-0 ml-3">
+                            {tp.count}
                           </span>
                         </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-
-                <div className="rounded-2xl border theme-border theme-surface-solid p-6 space-y-4">
-                  <h2 className="font-display text-base font-bold theme-text-primary">
-                    {t('সাম্প্রতিক বার্তা ও মডারেশন কিউ', 'Recent Inquiries & Moderation Queue')}
-                  </h2>
-                  <div className="space-y-3 text-xs">
-                    <p className="theme-text-muted">
-                      {t('অপঠিত বার্তা:', 'Unread messages:')}{' '}
-                      <span className="font-mono-tabular font-bold theme-text-primary">
-                        {messages.filter((m) => m.status === 'unread').length}
-                      </span>
-                    </p>
-                    <p className="theme-text-muted">
-                      {t('অপেক্ষমাণ ব্লগ মন্তব্য:', 'Pending blog comments:')}{' '}
-                      <span className="font-mono-tabular font-bold theme-text-primary">
-                        {comments.filter((c) => c.status === 'pending').length}
-                      </span>
-                    </p>
-                    {messages.slice(0, 4).map((m) => (
-                      <div
-                        key={m.id}
-                        className="rounded-xl border theme-border p-3 flex items-center justify-between gap-3"
-                      >
-                        <div className="min-w-0">
-                          <p className="font-semibold theme-text-primary truncate">
-                            {m.subject}
-                          </p>
-                          <p className="theme-text-muted truncate">
-                            {m.name} · {m.email}
-                          </p>
-                        </div>
-                        <span className="brand-text-accent font-semibold capitalize shrink-0">
-                          {m.status}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
-
-              {renderSecurityStatusPanel()}
             </div>
           )}
 
@@ -5707,106 +5487,159 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
 
           {/* 9. SETTINGS */}
           {module === 'settings' && (
-            <div className="space-y-8">
+            <div className="space-y-5">
+              <div className="flex items-center justify-between gap-4">
+                <h1 className="font-display text-xl font-bold theme-text-primary">
+                  {t('সেটিংস', 'Settings')}
+                </h1>
+                <button
+                  type="submit"
+                  form="admin-main-settings-form"
+                  disabled={busy}
+                  className="px-4 py-2 rounded-lg brand-btn-primary text-xs font-semibold"
+                >
+                  {t('সংরক্ষণ করুন', 'Save Settings')}
+                </button>
+              </div>
+
               <form
+                id="admin-main-settings-form"
                 onSubmit={handleSaveMainSettings}
-                className="rounded-2xl border theme-border theme-surface-solid p-6 space-y-5"
+                className="rounded-xl border theme-border theme-surface-solid p-5 space-y-5"
               >
-                <div className="flex items-center justify-between">
-                  <h1 className="font-display text-xl font-bold theme-text-primary">
-                    {t('ওয়েবসাইট ও ব্র্যান্ড সেটিংস', 'Website & Brand Settings')}
-                  </h1>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div className="space-y-1">
+                    <label htmlFor="setting-site-title" className="text-xs font-medium theme-text-muted">
+                      {t('ওয়েবসাইটের নাম', 'Website Title')}
+                    </label>
+                    <input
+                      id="setting-site-title"
+                      type="text"
+                      value={mainDraft.siteTitle}
+                      onChange={(e) => setMainDraft({ ...mainDraft, siteTitle: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border theme-input text-sm"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="setting-logo-text" className="text-xs font-medium theme-text-muted">
+                      {t('ব্র্যান্ড নাম', 'Brand Wordmark')}
+                    </label>
+                    <input
+                      id="setting-logo-text"
+                      type="text"
+                      value={mainDraft.logoText}
+                      onChange={(e) => setMainDraft({ ...mainDraft, logoText: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border theme-input text-sm"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="setting-tagline-en" className="text-xs font-medium theme-text-muted">
+                      {t('ট্যাগলাইন (ইংরেজি)', 'Tagline (English)')}
+                    </label>
+                    <input
+                      id="setting-tagline-en"
+                      type="text"
+                      value={mainDraft.tagline}
+                      onChange={(e) => setMainDraft({ ...mainDraft, tagline: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border theme-input text-sm"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="setting-tagline-bn" className="text-xs font-medium theme-text-muted">
+                      {t('ট্যাগলাইন (বাংলা)', 'Tagline (Bengali)')}
+                    </label>
+                    <input
+                      id="setting-tagline-bn"
+                      type="text"
+                      value={mainDraft.taglineBn || ''}
+                      onChange={(e) => setMainDraft({ ...mainDraft, taglineBn: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border theme-input text-sm"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="setting-desc-en" className="text-xs font-medium theme-text-muted">
+                      {t('বিবরণ (ইংরেজি)', 'Description (English)')}
+                    </label>
+                    <textarea
+                      id="setting-desc-en"
+                      rows={2}
+                      value={mainDraft.siteDescription || ''}
+                      onChange={(e) => setMainDraft({ ...mainDraft, siteDescription: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border theme-input text-sm"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="setting-desc-bn" className="text-xs font-medium theme-text-muted">
+                      {t('বিবরণ (বাংলা)', 'Description (Bengali)')}
+                    </label>
+                    <textarea
+                      id="setting-desc-bn"
+                      rows={2}
+                      value={mainDraft.siteDescriptionBn || ''}
+                      onChange={(e) => setMainDraft({ ...mainDraft, siteDescriptionBn: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border theme-input text-sm"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="setting-email" className="text-xs font-medium theme-text-muted">
+                      {t('যোগাযোগ ইমেইল', 'Contact Email')}
+                    </label>
+                    <input
+                      id="setting-email"
+                      type="email"
+                      value={mainDraft.contactEmail}
+                      onChange={(e) => setMainDraft({ ...mainDraft, contactEmail: e.target.value })}
+                      className="w-full px-3 py-2 rounded-lg border theme-input text-sm"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="setting-whatsapp" className="text-xs font-medium theme-text-muted">
+                      {t('হোয়াটসঅ্যাপ নম্বর', 'WhatsApp Number')}
+                    </label>
+                    <input
+                      id="setting-whatsapp"
+                      type="text"
+                      value={mainDraft.whatsappNumber}
+                      onChange={(e) =>
+                        setMainDraft({ ...mainDraft, whatsappNumber: e.target.value })
+                      }
+                      className="w-full px-3 py-2 rounded-lg border theme-input text-sm"
+                    />
+                  </div>
+                </div>
+
+                {/* Simple link to dedicated Theme tab */}
+                <div className="flex items-center justify-between gap-3 pt-4 border-t theme-border">
+                  <div className="flex items-center gap-2.5">
+                    <Palette className="w-4 h-4 brand-text-accent shrink-0" />
+                    <div>
+                      <p className="text-xs font-semibold theme-text-primary">
+                        {t('থিম ও কালার', 'Theme & Colors')}
+                      </p>
+                      <p className="text-xs theme-text-muted">
+                        {t('লাইট/ডার্ক মোড ও রঙ পরিবর্তন করতে থিম ট্যাব ব্যবহার করুন।', 'Customize palette, light/dark mode, and background.')}
+                      </p>
+                    </div>
+                  </div>
                   <button
-                    type="submit"
-                    disabled={busy}
-                    className="px-5 py-2 rounded-xl brand-btn-primary text-xs font-semibold"
+                    type="button"
+                    onClick={() => setModule('theme')}
+                    className="px-3 py-1.5 rounded-lg brand-btn-secondary text-xs font-semibold shrink-0"
                   >
-                    {t('সেটিংস সংরক্ষণ করুন', 'Save Settings')}
+                    {t('থিম খুলুন', 'Open Theme')}
                   </button>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <input
-                    type="text"
-                    value={mainDraft.siteTitle}
-                    onChange={(e) => setMainDraft({ ...mainDraft, siteTitle: e.target.value })}
-                    placeholder={t('ওয়েবসাইটের শিরোনাম', 'Website Title')}
-                    className="px-3.5 py-2 rounded-xl border theme-input text-sm"
-                  />
-                  <input
-                    type="text"
-                    value={mainDraft.logoText}
-                    onChange={(e) => setMainDraft({ ...mainDraft, logoText: e.target.value })}
-                    placeholder={t('হেডার ব্র্যান্ড নাম', 'Header Wordmark')}
-                    className="px-3.5 py-2 rounded-xl border theme-input text-sm"
-                  />
-                  <input
-                    type="text"
-                    value={mainDraft.tagline}
-                    onChange={(e) => setMainDraft({ ...mainDraft, tagline: e.target.value })}
-                    placeholder={t('ব্যক্তিগত ট্যাগলাইন (ইংরেজি)', 'Personal Tagline (English)')}
-                    className="px-3.5 py-2 rounded-xl border theme-input text-sm"
-                  />
-                  <input
-                    type="text"
-                    value={mainDraft.taglineBn || ''}
-                    onChange={(e) => setMainDraft({ ...mainDraft, taglineBn: e.target.value })}
-                    placeholder={t('ব্যক্তিগত ট্যাগলাইন (বাংলা)', 'Personal Tagline (Bengali)')}
-                    className="px-3.5 py-2 rounded-xl border theme-input text-sm"
-                  />
-                  <textarea
-                    rows={2}
-                    value={mainDraft.siteDescription || ''}
-                    onChange={(e) => setMainDraft({ ...mainDraft, siteDescription: e.target.value })}
-                    placeholder={t('ওয়েবসাইটের বিবরণ (ইংরেজি)', 'Website Description (English)')}
-                    className="px-3.5 py-2 rounded-xl border theme-input text-sm"
-                  />
-                  <textarea
-                    rows={2}
-                    value={mainDraft.siteDescriptionBn || ''}
-                    onChange={(e) => setMainDraft({ ...mainDraft, siteDescriptionBn: e.target.value })}
-                    placeholder={t('ওয়েবসাইটের বিবরণ (বাংলা)', 'Website Description (Bengali)')}
-                    className="px-3.5 py-2 rounded-xl border theme-input text-sm"
-                  />
-                  <input
-                    type="email"
-                    value={mainDraft.contactEmail}
-                    onChange={(e) => setMainDraft({ ...mainDraft, contactEmail: e.target.value })}
-                    placeholder={t('যোগাযোগ ইমেইল', 'Contact Email')}
-                    className="px-3.5 py-2 rounded-xl border theme-input text-sm"
-                  />
-                  <input
-                    type="text"
-                    value={mainDraft.whatsappNumber}
-                    onChange={(e) =>
-                      setMainDraft({ ...mainDraft, whatsappNumber: e.target.value })
-                    }
-                    placeholder={t('হোয়াটসঅ্যাপ নম্বর', 'WhatsApp Number')}
-                    className="px-3.5 py-2 rounded-xl border theme-input text-sm"
-                  />
-                </div>
-
-                {/* 5-Theme Visual Identity Studio */}
-                {renderThemeStudioBox()}
-
-                {/* Tawk.to Live Chat Integration */}
-                <div className="rounded-xl border theme-border theme-surface-muted p-4 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex items-start gap-2.5">
-                      <MessageCircle className="w-5 h-5 brand-text-accent mt-0.5 shrink-0" />
-                      <div>
-                        <p className="text-sm font-bold theme-text-primary">
-                          {t('Tawk.to লাইভ মেসেজিং ইন্টিগ্রেশন', 'Tawk.to Live Messaging Integration')}
-                        </p>
-                        <p className="text-xs theme-text-muted">
-                          {t(
-                            'আপনার Tawk.to উইজেট স্ক্রিপ্ট, ডাইরেক্ট চ্যাট লিংক (https://tawk.to/chat/...) অথবা Property ও Widget ID পেস্ট করুন।',
-                            'Paste your Tawk.to widget script URL, direct chat link (https://tawk.to/chat/...), or Property & Widget IDs.',
-                          )}
-                        </p>
-                      </div>
+                {/* Tawk.to Live Chat */}
+                <div className="pt-4 border-t theme-border space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <MessageCircle className="w-4 h-4 brand-text-accent shrink-0" />
+                      <p className="text-xs font-semibold theme-text-primary">
+                        {t('Tawk.to লাইভ চ্যাট', 'Tawk.to Live Chat')}
+                      </p>
                     </div>
-                    <label className="inline-flex items-center gap-2 text-xs font-semibold theme-text-primary cursor-pointer">
+                    <label className="inline-flex items-center gap-2 text-xs font-medium theme-text-primary cursor-pointer">
                       <input
                         type="checkbox"
                         checked={Boolean(mainDraft.tawkToEnabled)}
@@ -5815,7 +5648,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                         }
                         className="accent-[var(--brand-accent)] w-4 h-4"
                       />
-                      <span>{t('Tawk.to চ্যাট চালু করুন', 'Enable Tawk.to Chat')}</span>
+                      <span>{t('চালু', 'Enabled')}</span>
                     </label>
                   </div>
 
@@ -5824,11 +5657,9 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                       type="text"
                       value={tawkRawInput}
                       onChange={(e) => setTawkRawInput(e.target.value)}
-                      placeholder={t(
-                        'https://embed.tawk.to/... অথবা https://tawk.to/chat/... লিংক পেস্ট করুন',
-                        'Paste https://embed.tawk.to/... or https://tawk.to/chat/... link',
-                      )}
-                      className="flex-1 px-3.5 py-2 rounded-xl border theme-input text-xs"
+                      placeholder="https://tawk.to/chat/..."
+                      aria-label={t('Tawk.to লিংক', 'Tawk.to link')}
+                      className="flex-1 px-3 py-2 rounded-lg border theme-input text-xs"
                     />
                     <button
                       type="button"
@@ -5837,8 +5668,8 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                         if (!parsed) {
                           setTawkFeedback(
                             t(
-                              'সঠিক Tawk.to Property ID শনাক্ত করা যায়নি। https://tawk.to/chat/<PropertyID>/<WidgetID> ফরম্যাটের লিংক পেস্ট করুন।',
-                              'Could not detect valid Tawk.to Property ID. Paste a link like https://tawk.to/chat/<PropertyID>/<WidgetID>.',
+                              'সঠিক Tawk.to লিংক দিন।',
+                              'Enter a valid Tawk.to chat link.',
                             ),
                           );
                           return;
@@ -5851,14 +5682,14 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                         });
                         setTawkFeedback(
                           t(
-                            `Property ID ${parsed.propertyId} এবং Widget ID ${parsed.widgetId} শনাক্ত হয়েছে। প্রকাশ করতে "সেটিংস সংরক্ষণ করুন" ক্লিক করুন।`,
-                            `Detected Property ID ${parsed.propertyId} and Widget ID ${parsed.widgetId}. Click Save Settings to publish.`,
+                            `ID শনাক্ত হয়েছে: ${parsed.propertyId}`,
+                            `Detected Property ID: ${parsed.propertyId}`,
                           ),
                         );
                       }}
-                      className="px-4 py-2 rounded-xl brand-btn-primary text-xs font-semibold shrink-0"
+                      className="px-3.5 py-2 rounded-lg brand-btn-secondary text-xs font-semibold shrink-0"
                     >
-                      {t('ID সংগ্রহ করুন', 'Extract IDs')}
+                      {t('ID সংগ্রহ', 'Extract ID')}
                     </button>
                   </div>
 
@@ -5867,38 +5698,31 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                   )}
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div className="space-y-1">
-                      <label className="text-xs font-semibold theme-text-muted">
-                        {t('Tawk.to প্রপার্টি ID', 'Tawk.to Property ID')}
-                      </label>
-                      <input
-                        type="text"
-                        value={mainDraft.tawkToPropertyId || ''}
-                        onChange={(e) =>
-                          setMainDraft({ ...mainDraft, tawkToPropertyId: e.target.value })
-                        }
-                        placeholder="e.g. 64a1b2c3d4e5f67890123456"
-                        className="w-full px-3.5 py-2 rounded-xl border theme-input text-sm font-mono-tabular"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-xs font-semibold theme-text-muted">
-                        {t('Tawk.to উইজেট ID', 'Tawk.to Widget ID')}
-                      </label>
-                      <input
-                        type="text"
-                        value={mainDraft.tawkToWidgetId || 'default'}
-                        onChange={(e) =>
-                          setMainDraft({ ...mainDraft, tawkToWidgetId: e.target.value })
-                        }
-                        placeholder="default"
-                        className="w-full px-3.5 py-2 rounded-xl border theme-input text-sm font-mono-tabular"
-                      />
-                    </div>
+                    <input
+                      type="text"
+                      value={mainDraft.tawkToPropertyId || ''}
+                      onChange={(e) =>
+                        setMainDraft({ ...mainDraft, tawkToPropertyId: e.target.value })
+                      }
+                      placeholder={t('Property ID', 'Property ID')}
+                      aria-label="Tawk.to Property ID"
+                      className="px-3 py-2 rounded-lg border theme-input text-xs font-mono-tabular"
+                    />
+                    <input
+                      type="text"
+                      value={mainDraft.tawkToWidgetId || 'default'}
+                      onChange={(e) =>
+                        setMainDraft({ ...mainDraft, tawkToWidgetId: e.target.value })
+                      }
+                      placeholder="default"
+                      aria-label="Tawk.to Widget ID"
+                      className="px-3 py-2 rounded-lg border theme-input text-xs font-mono-tabular"
+                    />
                   </div>
                 </div>
 
-                <div className="space-y-2">
+                {/* Top Announcement */}
+                <div className="pt-4 border-t theme-border space-y-2">
                   <label className="inline-flex items-center gap-2 text-xs font-semibold theme-text-primary cursor-pointer">
                     <input
                       type="checkbox"
@@ -5908,9 +5732,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                       }
                       className="accent-[var(--brand-accent)]"
                     />
-                    <span>
-                      {t('ঐচ্ছিক শীর্ষ ঘোষণা ব্যানার (ডিফল্টভাবে বন্ধ)', 'Optional Top Announcement Strip (disabled by default)')}
-                    </span>
+                    <span>{t('শীর্ষ ঘোষণা ব্যানার', 'Top Announcement Bar')}</span>
                   </label>
                   <input
                     type="text"
@@ -5918,15 +5740,16 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                     onChange={(e) =>
                       setMainDraft({ ...mainDraft, announcementText: e.target.value })
                     }
-                    placeholder={t('ঐচ্ছিক ঘোষণা বার্তা', 'Optional announcement copy')}
-                    className="w-full px-3.5 py-2 rounded-xl border theme-input text-sm"
+                    placeholder={t('ঘোষণা বার্তা লিখুন', 'Optional announcement message')}
+                    className="w-full px-3 py-2 rounded-lg border theme-input text-xs"
                   />
                 </div>
 
-                <div className="space-y-2">
+                {/* Social Links */}
+                <div className="pt-4 border-t theme-border space-y-2">
                   <div className="flex items-center justify-between">
-                    <p className="text-xs font-semibold theme-text-muted">
-                      {t('সোশ্যাল মিডিয়া লিংকসমূহ', 'Social Media Links')}
+                    <p className="text-xs font-semibold theme-text-primary">
+                      {t('সোশ্যাল লিংক', 'Social Links')}
                     </p>
                     <button
                       type="button"
@@ -5939,10 +5762,10 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                           ],
                         })
                       }
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg brand-btn-secondary text-xs font-semibold"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg brand-btn-secondary text-xs font-medium"
                     >
                       <Plus className="w-3 h-3" />
-                      <span>{t('লিংক যোগ', 'Add Link')}</span>
+                      <span>{t('যোগ করুন', 'Add')}</span>
                     </button>
                   </div>
                   {mainDraft.socialLinks.map((sl, i) => (
@@ -5989,7 +5812,25 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
 
               <PermanentSyncPanel onDataRefresh={onDataRefresh} notify={notify} />
 
-              {renderSecurityStatusPanel()}
+              <div className="rounded-xl border theme-border theme-surface-solid p-5 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-display text-sm font-semibold theme-text-primary">
+                    {t('ডিফল্ট ডেটা সিংক', 'Sample Data Sync')}
+                  </h2>
+                  <p className="text-xs theme-text-muted">
+                    {t('ডিফল্ট পোর্টফোলিও, বায়োগ্রাফি ও ব্লগ ডেটা আবার সিংক করুন।', 'Restore default portfolio, biography, skills, and blog entries.')}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleSeedDatabase}
+                  disabled={busy}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg brand-btn-secondary text-xs font-semibold disabled:opacity-60"
+                >
+                  <Database className="w-3.5 h-3.5" />
+                  <span>{t('সিড ডেটা সিংক', 'Sync Defaults')}</span>
+                </button>
+              </div>
 
               {user.authSource === 'session' && (
                 <form
@@ -5999,7 +5840,7 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                       await changePassword(curPw, nextPw);
                       setCurPw('');
                       setNextPw('');
-                      notify(t('অ্যাডমিনিস্ট্রেটর পাসওয়ার্ড আপডেট হয়েছে।', 'Administrator password updated.'), 'success');
+                      notify(t('পাসওয়ার্ড আপডেট হয়েছে।', 'Password updated.'), 'success');
                     } catch (err) {
                       notify(
                         err instanceof Error ? err.message : t('পাসওয়ার্ড পরিবর্তন ব্যর্থ হয়েছে।', 'Password change failed.'),
@@ -6007,32 +5848,34 @@ export const AdminDashboardPage: React.FC<AdminDashboardPageProps> = ({
                       );
                     }
                   }}
-                  className="rounded-2xl border theme-border theme-surface-solid p-6 space-y-4 max-w-lg"
+                  className="rounded-xl border theme-border theme-surface-solid p-5 space-y-3 max-w-md"
                 >
-                  <h2 className="font-display text-base font-bold theme-text-primary">
-                    {t('অ্যাডমিনিস্ট্রেটর পাসওয়ার্ড ব্যবস্থাপনা', 'Administrator Password Management')}
+                  <h2 className="font-display text-sm font-semibold theme-text-primary">
+                    {t('পাসওয়ার্ড পরিবর্তন', 'Change Password')}
                   </h2>
                   <input
                     type="password"
                     required
+                    aria-label={t('বর্তমান পাসওয়ার্ড', 'Current password')}
                     value={curPw}
                     onChange={(e) => setCurPw(e.target.value)}
                     placeholder={t('বর্তমান পাসওয়ার্ড', 'Current password')}
-                    className="w-full px-3.5 py-2 rounded-xl border theme-input text-sm"
+                    className="w-full px-3 py-2 rounded-lg border theme-input text-xs"
                   />
                   <input
                     type="password"
                     required
+                    aria-label={t('নতুন পাসওয়ার্ড', 'New password')}
                     value={nextPw}
                     onChange={(e) => setNextPw(e.target.value)}
                     placeholder={t('নতুন পাসওয়ার্ড (কমপক্ষে ৮ অক্ষর)', 'New password (min 8 chars)')}
-                    className="w-full px-3.5 py-2 rounded-xl border theme-input text-sm"
+                    className="w-full px-3 py-2 rounded-lg border theme-input text-xs"
                   />
                   <button
                     type="submit"
-                    className="px-4 py-2 rounded-xl brand-btn-primary text-xs font-semibold"
+                    className="px-4 py-2 rounded-lg brand-btn-primary text-xs font-semibold"
                   >
-                    {t('পাসওয়ার্ড আপডেট করুন', 'Update Password')}
+                    {t('আপডেট করুন', 'Update Password')}
                   </button>
                 </form>
               )}

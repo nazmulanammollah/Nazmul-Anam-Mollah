@@ -1985,6 +1985,20 @@ ${urls}
     });
     app.use(vite.middlewares);
   } else {
+    app.use('/assets', express.static(path.join(DIST_DIR, 'assets'), { maxAge: '7d' }));
+    app.use('/src/assets', express.static(path.join(DIST_DIR, 'src', 'assets'), { maxAge: '7d' }));
+    app.use((req, _res, next) => {
+      const m = req.url.match(/\/(assets|src\/assets)\/(.+)$/);
+      if (m && !req.url.startsWith('/assets/') && !req.url.startsWith('/src/assets/')) {
+        req.url = `/${m[1]}/${m[2]}`;
+      } else {
+        const rootFile = req.url.match(/\/(icon\.svg|apple-touch-icon\.png|pwa-[^/]+\.png|manifest\.webmanifest|sw\.js|workbox-[^/]+\.js)$/);
+        if (rootFile && req.url !== `/${rootFile[1]}`) {
+          req.url = `/${rootFile[1]}`;
+        }
+      }
+      next();
+    });
     app.use(express.static(DIST_DIR, { maxAge: '7d' }));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(DIST_DIR, 'index.html'));

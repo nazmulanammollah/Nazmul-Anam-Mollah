@@ -4,7 +4,16 @@ import App from './App.tsx';
 import './index.css';
 
 if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-  registerSW({ immediate: true });
+  try {
+    registerSW({
+      immediate: true,
+      onRegisterError(err) {
+        console.warn('Service worker registration skipped:', err);
+      },
+    });
+  } catch (err) {
+    console.warn('Service worker setup skipped:', err);
+  }
 }
 
 createRoot(document.getElementById('root')!).render(<App />);

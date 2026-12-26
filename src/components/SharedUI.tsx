@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ArrowUp, Compass, Layers } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useLanguage } from '../context/LanguageContext';
+import { resolveAssetUrl } from '../lib/routing';
 
 export const SafeImage: React.FC<{
   src?: string;
@@ -16,7 +17,9 @@ export const SafeImage: React.FC<{
     setFailed(false);
   }, [src]);
 
-  if (!src || failed) {
+  const resolvedSrc = resolveAssetUrl(src);
+
+  if (!resolvedSrc || failed) {
     return (
       <div
         className={`flex flex-col items-center justify-center theme-surface-muted theme-text-muted p-6 text-center ${className}`}
@@ -33,7 +36,7 @@ export const SafeImage: React.FC<{
 
   return (
     <img
-      src={src}
+      src={resolvedSrc}
       alt={alt}
       loading={loading}
       referrerPolicy="no-referrer"

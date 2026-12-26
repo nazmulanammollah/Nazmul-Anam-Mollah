@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { useTheme } from '../context/ThemeContext';
+import { resolveAssetUrl } from '../lib/routing';
 import type { SiteMainConfig, ThemeAccent, ThemeAnimationIntensity } from '../types';
 
 interface Particle {
@@ -57,7 +58,7 @@ export const ThemeBackdrop: React.FC<{ mainConfig: SiteMainConfig }> = ({ mainCo
   const isLight = theme === 'light';
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const customBg = mainConfig.themeBackgrounds?.[accent]?.trim();
-  const bgImage = customBg || activePreset.defaultBgImage;
+  const bgImage = resolveAssetUrl(customBg || activePreset.defaultBgImage);
 
   useEffect(() => {
     const canvas = canvasRef.current;

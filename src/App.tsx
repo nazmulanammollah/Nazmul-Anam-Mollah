@@ -23,6 +23,7 @@ import {
   DEFAULT_VIDEOS_CONFIG,
 } from './data/seedData';
 import { testFirestoreConnection } from './lib/firebase';
+import { getRouteFromLocation, normalizeRoutePath, usesHashRouting } from './lib/routing';
 import { AdminDashboardPage } from './pages/AdminDashboardPage';
 import { AuthPage } from './pages/AuthPage';
 import { BiographyPage } from './pages/BiographyPage';
@@ -37,7 +38,6 @@ import { SkillsPage } from './pages/SkillsPage';
 import { StorePage } from './pages/StorePage';
 import { VideosPage } from './pages/VideosPage';
 import {
-  clearStaticSnapshotCache,
   fetchBlogPosts,
   fetchMediaAssets,
   fetchProjects,
@@ -69,7 +69,7 @@ function AppShell() {
 
   const [currentPath, setCurrentPath] = useState<string>(() => {
     if (typeof window === 'undefined') return '/';
-    return window.location.pathname || '/';
+    return getRouteFromLocation(window.location);
   });
 
   const [loading, setLoading] = useState(true);
@@ -94,11 +94,8 @@ function AppShell() {
   userRoleRef.current = user?.role;
   const loadSeqRef = useRef(0);
 
-  const loadData = useCallback(async (forceRefreshSnapshot = false) => {
+  const loadData = useCallback(async () => {
     const seq = ++loadSeqRef.current;
-    if (forceRefreshSnapshot) {
-      clearStaticSnapshotCache();
-    }
     const isAdmin = userRoleRef.current === 'admin';
     const token = isAdmin ? await getAuthTokenRef.current() : null;
     const [configs, projList, skillList, postList, mediaList, publicPages] = await Promise.all([
@@ -152,16 +149,25 @@ function AppShell() {
   }, [authReady, user]);
 
   useEffect(() => {
-    const onPopState = () => {
-      setCurrentPath(window.location.pathname || '/');
+    const syncRoute = () => {
+      setCurrentPath(getRouteFromLocation(window.location));
     };
-    window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
+    window.addEventListener('popstate', syncRoute);
+    window.addEventListener('hashchange', syncRoute);
+    return () => {
+      window.removeEventListener('popstate', syncRoute);
+      window.removeEventListener('hashchange', syncRoute);
+    };
   }, []);
 
   const navigate = useCallback((targetPath: string) => {
-    const clean = targetPath.startsWith('/') ? targetPath : `/${targetPath}`;
-    if (clean !== window.location.pathname) {
+    const clean = normalizeRoutePath(targetPath);
+    if (usesHashRouting(window.location)) {
+      const nextHash = `#${clean}`;
+      if (window.location.hash !== nextHash) {
+        window.location.hash = nextHash;
+      }
+    } else if (clean !== window.location.pathname) {
       window.history.pushState({}, '', clean);
     }
     setCurrentPath(clean);
@@ -413,7 +419,7 @@ function AppShell() {
           skills={skills}
           posts={posts}
           mediaAssets={mediaAssets}
-          onDataRefresh={() => loadData(true)}
+          onDataRefresh={() => loadData()}
           onMainConfigLiveUpdate={setMainConfig}
           onNavigate={navigate}
         />

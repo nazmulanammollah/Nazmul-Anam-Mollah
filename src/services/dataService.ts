@@ -69,57 +69,6 @@ function toMillis(ts: unknown): number {
 const BROWSER_CMS_CONFIGS_KEY = 'nam_browser_cms_configs_v1';
 const BROWSER_CMS_LISTS_KEY = 'nam_browser_cms_lists_v1';
 
-export interface StaticSiteSnapshot {
-  version: number;
-  exportedAt: string;
-  exportedAtMs: number;
-  configs: Partial<Record<SiteConfigKey, { payload: Record<string, unknown>; updatedAtMs: number }>>;
-  lists: Partial<Record<CmsListKey, { items: Array<Record<string, unknown>>; updatedAtMs: number }>>;
-  cmsPages: CmsPageRecord[];
-}
-
-let cachedSnapshotPromise: Promise<StaticSiteSnapshot | null> | null = null;
-let cachedSnapshotData: StaticSiteSnapshot | null | undefined = undefined;
-
-export function clearStaticSnapshotCache(): void {
-  cachedSnapshotPromise = null;
-  cachedSnapshotData = undefined;
-}
-
-export async function fetchStaticSiteSnapshot(forceRefresh = false): Promise<StaticSiteSnapshot | null> {
-  if (typeof window === 'undefined') return null;
-  if (!forceRefresh && cachedSnapshotData !== undefined) {
-    return cachedSnapshotData;
-  }
-  if (!forceRefresh && cachedSnapshotPromise) {
-    return cachedSnapshotPromise;
-  }
-  const run = (async () => {
-    try {
-      const res = await fetch('/site-data.json', { cache: 'no-cache' });
-      if (!res.ok) return null;
-      const text = await res.text();
-      if (!text || text.trimStart().startsWith('<')) return null;
-      const parsed = JSON.parse(text) as Partial<StaticSiteSnapshot>;
-      if (!parsed || typeof parsed !== 'object') return null;
-      const normalized: StaticSiteSnapshot = {
-        version: Number(parsed.version || 1),
-        exportedAt: typeof parsed.exportedAt === 'string' ? parsed.exportedAt : '',
-        exportedAtMs: Number(parsed.exportedAtMs || 0),
-        configs: parsed.configs && typeof parsed.configs === 'object' ? parsed.configs : {},
-        lists: parsed.lists && typeof parsed.lists === 'object' ? parsed.lists : {},
-        cmsPages: Array.isArray(parsed.cmsPages) ? parsed.cmsPages : [],
-      };
-      return normalized;
-    } catch {
-      return null;
-    }
-  })();
-  cachedSnapshotPromise = run;
-  const result = await run;
-  cachedSnapshotData = result;
-  return result;
-}
 
 function readBrowserCmsConfigs(): Partial<
   Record<SiteConfigKey, { payload: Record<string, unknown>; updatedAtMs: number }>
@@ -258,17 +207,10 @@ async function fetchServerSiteConfigs(): Promise<
   Partial<Record<SiteConfigKey, { payload: Record<string, unknown>; updatedAtMs: number }>>
 > {
   const localFallback = readBrowserCmsConfigs();
-  const staticSnap = await fetchStaticSiteSnapshot();
-  const snapConfigs = staticSnap?.configs || {};
   const keys: SiteConfigKey[] = ['main', 'seo', 'homepage', 'biography', 'videos', 'ecommerce'];
-
   const baseMerged: Partial<
     Record<SiteConfigKey, { payload: Record<string, unknown>; updatedAtMs: number }>
-  > = {};
-  for (const key of keys) {
-    const best = pickNewerConfigEntry(key, snapConfigs[key], localFallback[key]);
-    if (best) baseMerged[key] = best;
-  }
+  > = { ...localFallback };
 
   try {
     const res = await fetch('/api/site-config', { cache: 'no-store' });
@@ -337,21 +279,10 @@ async function fetchServerCmsLists(bearerToken?: string | null): Promise<
   Partial<Record<CmsListKey, { items: Array<Record<string, unknown>>; updatedAtMs: number }>>
 > {
   const localFallback = readBrowserCmsLists();
-  const staticSnap = await fetchStaticSiteSnapshot();
-  const snapLists = staticSnap?.lists || {};
   const listKeys: CmsListKey[] = ['projects', 'skills', 'blog_posts', 'media_assets'];
-
   const baseMerged: Partial<
     Record<CmsListKey, { items: Array<Record<string, unknown>>; updatedAtMs: number }>
-  > = {};
-  for (const k of listKeys) {
-    const a = snapLists[k];
-    const b = localFallback[k];
-    if (!a && !b) continue;
-    if (!a) baseMerged[k] = b;
-    else if (!b) baseMerged[k] = a;
-    else baseMerged[k] = (b.updatedAtMs || 0) >= (a.updatedAtMs || 0) ? b : a;
-  }
+  > = { ...localFallback };
 
   try {
     const headers: Record<string, string> = {};
@@ -1718,7 +1649,6 @@ async function deleteCmsPageFromFirestore(pageId: string): Promise<void> {
 }
 
 export async function fetchPublicCmsPages(): Promise<Record<string, PublicCmsPageEntry>> {
-  const staticSnap = await fetchStaticSiteSnapshot();
   const fsPages = await fetchFirestoreCmsPages();
   const browserSaved = readBrowserCmsPages();
 
@@ -1730,12 +1660,11 @@ export async function fetchPublicCmsPages(): Promise<Record<string, PublicCmsPag
       apiPages = Object.values(parsed.data.pages);
     }
   } catch {
-    // Fall back to Firestore/snapshot/browser/defaults when server API is unreachable
+    // Fall back to Firestore/browser/defaults when server API is unreachable
   }
 
   const mergedRecords = mergeCmsPageRecords(
     cloneCmsData(DEFAULT_CMS_PAGES),
-    staticSnap?.cmsPages || [],
     browserSaved,
     fsPages,
   );
@@ -1756,12 +1685,11 @@ export async function fetchAdminCmsPages(bearerToken: string): Promise<CmsPageRe
   if (!bearerToken) {
     throw new Error('Administrator session is required to load page records.');
   }
-  const staticSnap = await fetchStaticSiteSnapshot();
   const browserSaved = readBrowserCmsPages();
   const fsPages = auth.currentUser ? await fetchFirestoreCmsPages() : [];
 
   if (isBrowserSessionToken(bearerToken)) {
-    return mergeCmsPageRecords(DEFAULT_CMS_PAGES, staticSnap?.cmsPages || [], browserSaved, fsPages);
+    return mergeCmsPageRecords(DEFAULT_CMS_PAGES, browserSaved, fsPages);
   }
   try {
     const res = await fetch('/api/admin/pages', {
@@ -1770,12 +1698,7 @@ export async function fetchAdminCmsPages(bearerToken: string): Promise<CmsPageRe
     });
     const parsed = await parseApiJson<{ pages?: CmsPageRecord[]; error?: string }>(res);
     if (isApiUnavailableResult(parsed)) {
-      return mergeCmsPageRecords(
-        DEFAULT_CMS_PAGES,
-        staticSnap?.cmsPages || [],
-        browserSaved,
-        fsPages,
-      );
+      return mergeCmsPageRecords(DEFAULT_CMS_PAGES, browserSaved, fsPages);
     }
     if (!parsed.ok || !Array.isArray(parsed.data?.pages)) {
       throw new Error(parsed.data?.error || parsed.errorMessage || 'Failed to load CMS pages.');
@@ -1783,12 +1706,7 @@ export async function fetchAdminCmsPages(bearerToken: string): Promise<CmsPageRe
     return mergeCmsPageRecords(parsed.data.pages, fsPages);
   } catch (err) {
     if (err instanceof TypeError) {
-      return mergeCmsPageRecords(
-        DEFAULT_CMS_PAGES,
-        staticSnap?.cmsPages || [],
-        browserSaved,
-        fsPages,
-      );
+      return mergeCmsPageRecords(DEFAULT_CMS_PAGES, browserSaved, fsPages);
     }
     throw err;
   }
@@ -2166,42 +2084,7 @@ export async function deleteCmsCustomPage(pageId: string, bearerToken: string): 
   }
 }
 
-// --- Static Snapshot Export/Import & One-Click Cloud Sync (For Static dist/ Hosts) ---
-export async function buildExportableSiteSnapshot(
-  bearerToken?: string | null,
-): Promise<StaticSiteSnapshot> {
-  const now = Date.now();
-  const [configs, projList, skillList, postList, mediaList, pages] = await Promise.all([
-    fetchSiteConfigs(),
-    fetchProjects(),
-    fetchSkills(),
-    fetchBlogPosts(true, bearerToken),
-    fetchMediaAssets(),
-    bearerToken ? fetchAdminCmsPages(bearerToken).catch(() => readBrowserCmsPages()) : Promise.resolve(readBrowserCmsPages()),
-  ]);
-
-  return {
-    version: 1,
-    exportedAt: new Date(now).toISOString(),
-    exportedAtMs: now,
-    configs: {
-      main: { payload: stripUndefinedDeep(configs.main) as unknown as Record<string, unknown>, updatedAtMs: now },
-      seo: { payload: stripUndefinedDeep(configs.seo) as unknown as Record<string, unknown>, updatedAtMs: now },
-      homepage: { payload: stripUndefinedDeep(configs.homepage) as unknown as Record<string, unknown>, updatedAtMs: now },
-      biography: { payload: stripUndefinedDeep(configs.biography) as unknown as Record<string, unknown>, updatedAtMs: now },
-      videos: { payload: stripUndefinedDeep(configs.videos) as unknown as Record<string, unknown>, updatedAtMs: now },
-      ecommerce: { payload: stripUndefinedDeep(configs.ecommerce) as unknown as Record<string, unknown>, updatedAtMs: now },
-    },
-    lists: {
-      projects: { items: stripUndefinedDeep(projList) as unknown as Array<Record<string, unknown>>, updatedAtMs: now },
-      skills: { items: stripUndefinedDeep(skillList) as unknown as Array<Record<string, unknown>>, updatedAtMs: now },
-      blog_posts: { items: stripUndefinedDeep(postList) as unknown as Array<Record<string, unknown>>, updatedAtMs: now },
-      media_assets: { items: stripUndefinedDeep(mediaList) as unknown as Array<Record<string, unknown>>, updatedAtMs: now },
-    },
-    cmsPages: stripUndefinedDeep(pages),
-  };
-}
-
+// --- One-Click Cloud Sync (Firestore) ---
 export async function pushAllCurrentDataToFirestore(
   bearerToken?: string | null,
 ): Promise<{ syncedCount: number }> {
@@ -2211,47 +2094,47 @@ export async function pushAllCurrentDataToFirestore(
   if (!auth.currentUser.emailVerified) {
     throw new Error('Please verify your Firebase Admin email address before syncing to cloud.');
   }
-  const snap = await buildExportableSiteSnapshot(bearerToken);
+  const [configs, projList, skillList, postList, mediaList, pages] = await Promise.all([
+    fetchSiteConfigs(),
+    fetchProjects(),
+    fetchSkills(),
+    fetchBlogPosts(true, bearerToken),
+    fetchMediaAssets(),
+    bearerToken
+      ? fetchAdminCmsPages(bearerToken).catch(() => readBrowserCmsPages())
+      : Promise.resolve(readBrowserCmsPages()),
+  ]);
+
   let syncedCount = 0;
 
   const configKeys: SiteConfigKey[] = ['main', 'seo', 'homepage', 'biography', 'videos', 'ecommerce'];
   for (const key of configKeys) {
-    const entry = snap.configs[key];
-    if (entry?.payload) {
-      await saveSiteConfig(
-        key,
-        entry.payload as unknown as
-          | SiteMainConfig
-          | SeoConfig
-          | HomepageConfig
-          | BiographyConfig
-          | VideosConfig
-          | EcommerceConfig,
-        bearerToken,
-      );
+    const payload = configs[key];
+    if (payload) {
+      await saveSiteConfig(key, stripUndefinedDeep(payload), bearerToken);
       syncedCount++;
     }
   }
 
-  for (const proj of (snap.lists.projects?.items || []) as unknown as ProjectItem[]) {
+  for (const proj of projList) {
     if (proj?.id && proj?.title) {
       await saveProject(proj, false, bearerToken);
       syncedCount++;
     }
   }
-  for (const skill of (snap.lists.skills?.items || []) as unknown as SkillItem[]) {
+  for (const skill of skillList) {
     if (skill?.id && skill?.name) {
       await saveSkill(skill, bearerToken);
       syncedCount++;
     }
   }
-  for (const post of (snap.lists.blog_posts?.items || []) as unknown as BlogPostItem[]) {
+  for (const post of postList) {
     if (post?.id && post?.title) {
       await saveBlogPost(post, false, bearerToken);
       syncedCount++;
     }
   }
-  for (const asset of (snap.lists.media_assets?.items || []) as unknown as MediaAssetItem[]) {
+  for (const asset of mediaList) {
     if (asset?.id && asset?.url) {
       await saveMediaAssetRecord(
         { ...asset, uploadedByUid: auth.currentUser.uid },
@@ -2260,7 +2143,7 @@ export async function pushAllCurrentDataToFirestore(
       syncedCount++;
     }
   }
-  for (const page of snap.cmsPages || []) {
+  for (const page of pages) {
     if (page?.id) {
       await saveCmsPageToFirestore(page);
       syncedCount++;
@@ -2269,73 +2152,13 @@ export async function pushAllCurrentDataToFirestore(
   return { syncedCount };
 }
 
-export async function importSiteSnapshot(
-  raw: unknown,
-  bearerToken?: string | null,
-): Promise<{ importedSections: number; savedToCloud: boolean }> {
-  if (!raw || typeof raw !== 'object') {
-    throw new Error('Invalid site-data.json file.');
-  }
-  const snap = raw as Partial<StaticSiteSnapshot>;
-  const now = Date.now();
-  let importedSections = 0;
-
-  if (snap.configs && typeof snap.configs === 'object') {
-    const configKeys: SiteConfigKey[] = ['main', 'seo', 'homepage', 'biography', 'videos', 'ecommerce'];
-    for (const key of configKeys) {
-      const entry = snap.configs[key];
-      if (!entry?.payload) continue;
-      writeBrowserCmsConfig(key, entry.payload, now);
-      if (bearerToken) {
-        await saveSiteConfig(
-          key,
-          entry.payload as unknown as
-            | SiteMainConfig
-            | SeoConfig
-            | HomepageConfig
-            | BiographyConfig
-            | VideosConfig
-            | EcommerceConfig,
-          bearerToken,
-        );
-      }
-      importedSections++;
-    }
-  }
-
-  if (snap.lists && typeof snap.lists === 'object') {
-    const listKeys: CmsListKey[] = ['projects', 'skills', 'blog_posts', 'media_assets'];
-    for (const key of listKeys) {
-      const entry = snap.lists[key];
-      if (!entry || !Array.isArray(entry.items)) continue;
-      writeBrowserCmsList(key, entry.items);
-      if (bearerToken && !auth.currentUser) {
-        await postServerCmsList(key, entry.items, bearerToken);
-      }
-      importedSections++;
-    }
-  }
-
-  if (Array.isArray(snap.cmsPages) && snap.cmsPages.length > 0) {
-    writeBrowserCmsPages(snap.cmsPages);
-    importedSections++;
-  }
-
-  const savedToCloud = Boolean(auth.currentUser && auth.currentUser.emailVerified);
-  if (savedToCloud) {
-    await pushAllCurrentDataToFirestore(bearerToken);
-  }
-  clearStaticSnapshotCache();
-  return { importedSections, savedToCloud };
-}
-
 export function formatAdminSaveError(err: unknown, fallbackMessage: string): string {
   const raw = err instanceof Error ? err.message : String(err || '');
   if (raw.includes('permission-denied') || raw.includes('Missing or insufficient permissions')) {
-    return 'Cloud database permission denied. Make sure your admin email is verified in Settings → Permanent Live Sync.';
+    return 'Cloud database permission denied. Make sure your admin email is verified in Settings → Cloud Database.';
   }
   if (raw.includes('Quota exceeded')) {
-    return 'Daily cloud database quota exceeded. Please try again tomorrow or download site-data.json backup.';
+    return 'Daily cloud database quota exceeded. Please try again tomorrow.';
   }
   return err instanceof Error ? err.message : fallbackMessage;
 }
