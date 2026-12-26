@@ -14,10 +14,10 @@ export const PermanentSyncPanel: React.FC<PermanentSyncPanelProps> = ({
   notify,
 }) => {
   const {
-    user,
     isCloudConnected,
     firebaseEmail,
     firebaseEmailVerified,
+    signInWithGoogle,
     connectFirebaseAdmin,
     sendVerificationEmail,
     refreshCloudAuth,
@@ -25,9 +25,40 @@ export const PermanentSyncPanel: React.FC<PermanentSyncPanelProps> = ({
   } = useAuth();
   const { t } = useLanguage();
 
-  const [cloudEmail, setCloudEmail] = useState(user?.email || '');
+  const [cloudEmail, setCloudEmail] = useState('');
   const [cloudPassword, setCloudPassword] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
+
+  const handleGoogleConnect = async () => {
+    setBusy('google');
+    try {
+      const mapped = await signInWithGoogle();
+      if (mapped.role === 'admin') {
+        notify(
+          t(
+            `${mapped.email} দিয়ে ক্লাউড ডাটাবেস যুক্ত হয়েছে। এখন সব পরিবর্তন গিটহাব পেজেও লাইভ আপডেট হবে।`,
+            `Connected ${mapped.email} to cloud database. Changes now sync live everywhere.`,
+          ),
+          'success',
+        );
+      } else {
+        notify(
+          t(
+            'এই গুগল অ্যাকাউন্টটি অ্যাডমিন হিসেবে অনুমোদিত নয়। nazmulanammollah@gmail.com ব্যবহার করুন।',
+            'This Google account is not an authorized admin. Please use nazmulanammollah@gmail.com.',
+          ),
+          'error',
+        );
+      }
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : t('গুগল সাইন-ইন ব্যর্থ হয়েছে।', 'Google sign-in failed.'),
+        'error',
+      );
+    } finally {
+      setBusy(null);
+    }
+  };
 
   const handleConnectCloud = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -212,33 +243,53 @@ export const PermanentSyncPanel: React.FC<PermanentSyncPanelProps> = ({
       )}
 
       {!isCloudConnected && !needsVerification && (
-        <form onSubmit={handleConnectCloud} className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t theme-border">
-          <input
-            type="email"
-            required
-            aria-label={t('ক্লাউড ইমেইল', 'Cloud email')}
-            value={cloudEmail}
-            onChange={(e) => setCloudEmail(e.target.value)}
-            placeholder="admin@example.com"
-            className="px-3 py-2 rounded-lg border theme-input text-xs"
-          />
-          <input
-            type="password"
-            required
-            aria-label={t('ক্লাউড পাসওয়ার্ড', 'Cloud password')}
-            value={cloudPassword}
-            onChange={(e) => setCloudPassword(e.target.value)}
-            placeholder={t('পাসওয়ার্ড', 'Password')}
-            className="px-3 py-2 rounded-lg border theme-input text-xs"
-          />
-          <button
-            type="submit"
-            disabled={busy !== null}
-            className="px-4 py-2 rounded-lg brand-btn-primary text-xs font-semibold disabled:opacity-60"
-          >
-            {busy === 'connect' ? t('যুক্ত হচ্ছে...', 'Connecting...') : t('যুক্ত করুন', 'Connect')}
-          </button>
-        </form>
+        <div className="space-y-3 pt-2 border-t theme-border">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <p className="text-xs theme-text-secondary">
+              {t(
+                'গিটহাব পেজে ও সব ডিভাইসে লাইভ আপডেট পেতে Google (nazmulanammollah@gmail.com) দিয়ে যুক্ত হন।',
+                'Connect with Google (nazmulanammollah@gmail.com) so edits sync live to GitHub Pages and all devices.',
+              )}
+            </p>
+            <button
+              type="button"
+              disabled={busy !== null}
+              onClick={handleGoogleConnect}
+              className="px-4 py-2 rounded-lg brand-btn-primary text-xs font-semibold disabled:opacity-60 shrink-0"
+            >
+              {busy === 'google'
+                ? t('যুক্ত হচ্ছে...', 'Connecting...')
+                : t('Google দিয়ে যুক্ত করুন', 'Connect with Google')}
+            </button>
+          </div>
+          <form onSubmit={handleConnectCloud} className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <input
+              type="email"
+              required
+              aria-label={t('ক্লাউড ইমেইল', 'Cloud email')}
+              value={cloudEmail}
+              onChange={(e) => setCloudEmail(e.target.value)}
+              placeholder="nazmulanammollah@gmail.com"
+              className="px-3 py-2 rounded-lg border theme-input text-xs"
+            />
+            <input
+              type="password"
+              required
+              aria-label={t('ক্লাউড পাসওয়ার্ড', 'Cloud password')}
+              value={cloudPassword}
+              onChange={(e) => setCloudPassword(e.target.value)}
+              placeholder={t('পাসওয়ার্ড', 'Password')}
+              className="px-3 py-2 rounded-lg border theme-input text-xs"
+            />
+            <button
+              type="submit"
+              disabled={busy !== null}
+              className="px-4 py-2 rounded-lg brand-btn-secondary text-xs font-semibold disabled:opacity-60"
+            >
+              {busy === 'connect' ? t('যুক্ত হচ্ছে...', 'Connecting...') : t('যুক্ত করুন', 'Connect')}
+            </button>
+          </form>
+        </div>
       )}
     </div>
   );

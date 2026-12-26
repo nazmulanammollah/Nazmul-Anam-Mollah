@@ -20,6 +20,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onNavigate }) => {
   const {
     user,
     loginWithPassword,
+    signInWithGoogle,
     claimInitialAdmin,
     changePassword,
     logout,
@@ -446,6 +447,47 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onNavigate }) => {
             </span>
           </button>
         </form>
+
+        <div className="pt-3 border-t theme-border space-y-2.5">
+          <button
+            type="button"
+            disabled={loading}
+            onClick={async () => {
+              setError('');
+              setLoading(true);
+              try {
+                const logged = await signInWithGoogle();
+                if (logged.role !== 'admin') {
+                  await logout();
+                  throw new Error(
+                    t(
+                      'এই গুগল অ্যাকাউন্টটি অ্যাডমিন নয়। nazmulanammollah@gmail.com দিয়ে লগইন করুন।',
+                      'This Google account does not have admin access. Use nazmulanammollah@gmail.com.',
+                    ),
+                  );
+                }
+                onNavigate('/admin');
+              } catch (err) {
+                setError(
+                  err instanceof Error
+                    ? err.message
+                    : t('গুগল সাইন-ইন ব্যর্থ হয়েছে।', 'Google sign-in failed.'),
+                );
+              } finally {
+                setLoading(false);
+              }
+            }}
+            className="w-full py-2.5 rounded-xl border theme-border theme-surface-muted hover:opacity-90 text-xs font-semibold theme-text-primary transition-opacity disabled:opacity-60"
+          >
+            {t('Google দিয়ে ক্লাউড অ্যাডমিন লগইন (গিটহাব পেজ সিংক)', 'Sign in with Google (Live Cloud Sync)')}
+          </button>
+          <p className="text-[11px] text-center theme-text-muted">
+            {t(
+              'গিটহাব পেজে থিম ও কন্টেন্ট লাইভ পরিবর্তন করতে Google (nazmulanammollah@gmail.com) দিয়ে লগইন করুন।',
+              'Use Google (nazmulanammollah@gmail.com) so edits sync live to GitHub Pages.',
+            )}
+          </p>
+        </div>
       </div>
     </div>
   );
