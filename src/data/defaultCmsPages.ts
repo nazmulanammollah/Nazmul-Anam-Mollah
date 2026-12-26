@@ -33,7 +33,7 @@ function buildDefaultCmsPage(raw: RawDefaultPage): CmsPageRecord {
         versionNumber: 1,
         publishedAt: raw.ts,
         modifiedBy: raw.by,
-        modifiedByEmail: 'system@nazmulanammollah.dev',
+        modifiedByEmail: 'contact@nazmulanammollah.com',
         summary: 'Initial published version',
         snapshot: cloneSnapshot(raw.snapshot),
       },
